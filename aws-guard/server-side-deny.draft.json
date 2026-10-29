@@ -1,0 +1,39 @@
+{
+  "_comment": "DRAFT, not applied anywhere. Backstop for AWS MCP calls only (aws:ViaAWSMCPService is set by the AWS MCP server on every request it forwards; plain aws CLI calls do not carry it). Attach as an inline policy on the permission set(s) the agent profiles use, or as an SCP. eu-sso and cn-sso are separate organizations, so apply once per org. Test in one sandbox account first: with this in place, writes through run_script are denied by AWS even after the human approves them in pi; do changes with the aws CLI instead (still prompts).",
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyNonReadViaAwsMcp",
+      "Effect": "Deny",
+      "NotAction": [
+        "*:Get*", "*:List*", "*:Describe*", "*:BatchGet*", "*:Lookup*", "*:Search*",
+        "dynamodb:Query", "dynamodb:Scan",
+        "logs:FilterLogEvents", "logs:StartQuery", "logs:StopQuery", "logs:StartLiveTail",
+        "athena:StartQueryExecution", "athena:StopQueryExecution",
+        "iam:SimulatePrincipalPolicy", "iam:SimulateCustomPolicy",
+        "sso:*", "sts:GetCallerIdentity"
+      ],
+      "Resource": "*",
+      "Condition": { "Bool": { "aws:ViaAWSMCPService": "true" } }
+    },
+    {
+      "Sid": "DenySecretAndCredentialReadsViaAwsMcp",
+      "Effect": "Deny",
+      "Action": [
+        "secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue",
+        "kms:Decrypt", "kms:GenerateDataKey*", "kms:ReEncrypt*",
+        "ssm:GetParameter*", "ssm:GetParametersByPath",
+        "ec2:GetPasswordData", "ec2:CreateKeyPair",
+        "sts:AssumeRole*", "sts:GetSessionToken", "sts:GetFederationToken",
+        "ecr:GetAuthorizationToken", "ecr-public:GetAuthorizationToken", "codeartifact:GetAuthorizationToken",
+        "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:UpdateLoginProfile",
+        "iam:CreateServiceSpecificCredential", "iam:ResetServiceSpecificCredential",
+        "redshift:GetClusterCredentials*", "cognito-identity:GetCredentialsForIdentity",
+        "lightsail:GetInstanceAccessDetails", "lightsail:DownloadDefaultKeyPair",
+        "mwaa:CreateCliToken", "mwaa:CreateWebLoginToken"
+      ],
+      "Resource": "*",
+      "Condition": { "Bool": { "aws:ViaAWSMCPService": "true" } }
+    }
+  ]
+}
