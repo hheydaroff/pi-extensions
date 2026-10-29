@@ -1058,7 +1058,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 				label: `Approval needed: AWS ${dec.items[0] ?? "operation"}`,
 				title: "⚠️ AWS: not a plain read",
 				body: `Allow this AWS call?\n\nNot known to be read-only:\n${items}${where}\n\n${shown}\n\nThis approval covers this one call only.`,
-				timeoutMs: 30000,
+				timeoutMs: 60000,
 				announceDenial: true,
 			});
 			return asked.allowed ? undefined : { block: true, reason: blockReason(`${rule}\n${items}${where}`, ASK_DENIED_GUIDANCE) };
