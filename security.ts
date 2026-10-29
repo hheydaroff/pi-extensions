@@ -972,7 +972,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 			label: `Approval needed: outside-workspace access ${displayPath}`,
 			title: "⚠️ Outside workspace access",
 			body: `\`${toolName}\` targets a path outside the working directory:\n\n  Path: ${displayPath}\n  CWD:  ${cwd}\n\nAllow access?`,
-			timeoutMs: 30000,
+			timeoutMs: 60000,
 			ai: compiled.boundary.aiReview
 				? { tool: toolName, category: "boundary", rule: "cwd-boundary", payload: filePath, cwd, command }
 				: undefined,
@@ -1176,7 +1176,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 						label: `Approval needed: ${rule.description}`,
 						title: `⚠️ Security: ${rule.description}`,
 						body: confirmBody(cmd, rule.guidance),
-						timeoutMs: 30000,
+						timeoutMs: 60000,
 						announceDenial: true,
 						ai: rule.aiReview
 							? { tool: toolName, category: "bash.ask", rule: rule.description, payload: cmd, cwd: ctx.cwd }
@@ -1245,7 +1245,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 						label: `Approval needed: ${rule.description}`,
 						title: `⚠️ Security: Modifying ${rule.description}`,
 						body: confirmPathBody(filePath, rule.guidance),
-						timeoutMs: 30000,
+						timeoutMs: 60000,
 						announceDenial: true,
 						grant: () => sessionGrants.add(rule.pattern),
 					});

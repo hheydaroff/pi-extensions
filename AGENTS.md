@@ -12,4 +12,4 @@ Homelab gets it from the same repo (deploy.sh there). Commit when tests are gree
 - Change source with the `edit` tool (not python/sed heredocs). macOS sed needs `sed -i ''`.
 - Do not read or patch `~/.pi/agent/security.json` from bash (guarded). Read `tests/*/fixture/rules*.json` or use `security_manage action=list`.
 - Test harnesses use fake timers; never run them without the run.sh cap.
-- Remote approval timeout is 2 min (`REMOTE_DEFAULT_TIMEOUT_MS` in security.ts), TUI fuse 30 s.
+- Remote approval timeout is 2 min (`REMOTE_DEFAULT_TIMEOUT_MS` in security.ts), TUI fuse 60 s.

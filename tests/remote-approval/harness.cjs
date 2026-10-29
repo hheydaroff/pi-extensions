@@ -94,12 +94,12 @@ const ASK = "foo-deploy now";
 (async () => {
   console.log("remote approval (security.ts)");
 
-  await test("1 no socket: TUI-only, 30 s fuse with countdown, result unchanged (expired)", async () => {
+  await test("1 no socket: TUI-only, 60 s fuse with countdown, result unchanged (expired)", async () => {
     const r = rig(); const p = r.run(ASK);
     await until(() => r.tui.calls.length === 1);
-    assert.equal(r.tui.calls[0].opts.timeout, 30000); assert.ok(r.tui.calls[0].opts.signal);
-    assert.deepEqual(live().map((t) => t.ms), [30000]);
-    fire(30000);
+    assert.equal(r.tui.calls[0].opts.timeout, 60000); assert.ok(r.tui.calls[0].opts.signal);
+    assert.deepEqual(live().map((t) => t.ms), [60000]);
+    fire(60000);
     const res = await p; assert.equal(res.block, true);
     assert.equal(lastEntry(r, "expired").via, "tui");
     assert.deepEqual(r.events, [["herdr:blocked", true], ["herdr:blocked", false]]);
@@ -115,7 +115,7 @@ const ASK = "foo-deploy now";
   await test("1c a regular file (not a socket) at the path is ignored", async () => {
     fs.writeFileSync(SOCK, ""); process.env.PI_MATRIX_APPROVAL_SOCK = SOCK;
     const r = rig(); const p = r.run(ASK); await until(() => r.tui.calls.length === 1);
-    assert.equal(r.tui.calls[0].opts.timeout, 30000); r.tui.calls[0].res(true); await p;
+    assert.equal(r.tui.calls[0].opts.timeout, 60000); r.tui.calls[0].res(true); await p;
   });
 
   process.env.PI_MATRIX_APPROVAL_SOCK = SOCK;
@@ -123,7 +123,7 @@ const ASK = "foo-deploy now";
   await test("2 PI_MATRIX_ROOM set: no connection attempted, TUI-only", async () => {
     const b = fakeBridge(); await b.start(); process.env.PI_MATRIX_ROOM = "!r:x";
     const r = rig(); const p = r.run(ASK); await until(() => r.tui.calls.length === 1);
-    await sleep(100); assert.equal(b.conns.length, 0); assert.equal(r.tui.calls[0].opts.timeout, 30000);
+    await sleep(100); assert.equal(b.conns.length, 0); assert.equal(r.tui.calls[0].opts.timeout, 60000);
     r.tui.calls[0].res(true); await p; await b.stop();
   });
 
@@ -186,10 +186,10 @@ const ASK = "foo-deploy now";
     await b.stop();
   });
 
-  await test("6 no answer: expires at the REMOTE timeout (2 min), not at 30 s; bridge told 'expired'", async () => {
+  await test("6 no answer: expires at the REMOTE timeout (2 min), not at 60 s; bridge told 'expired'", async () => {
     const b = fakeBridge(); await b.start();
     const r = rig(); const p = r.run(ASK); await until(() => b.requests.length === 1 && r.tui.calls.length === 1);
-    assert.equal(live().some((t) => t.ms === 30000), false);
+    assert.equal(live().some((t) => t.ms === 60000), false);
     fire(120000);
     assert.equal((await p).block, true);
     assert.ok(lastEntry(r, "expired")); assert.equal(r.tui.calls[0].aborted, true);
@@ -208,17 +208,17 @@ const ASK = "foo-deploy now";
     process.env.PI_REMOTE_APPROVAL_TIMEOUT_MS = "5000";
     const b = fakeBridge(); await b.start();
     const r = rig(); const p = r.run(ASK); await until(() => b.requests.length === 1);
-    assert.deepEqual(live().map((t) => t.ms), [30000]); assert.equal(b.requests[0].timeoutMs, 30000);
+    assert.deepEqual(live().map((t) => t.ms), [60000]); assert.equal(b.requests[0].timeoutMs, 60000);
     b.decide("yes"); await p; await b.stop(); delete process.env.PI_REMOTE_APPROVAL_TIMEOUT_MS;
   });
 
-  await test("7 bridge dies mid-request: TUI leg keeps working, fuse falls back to 30 s, still resolves", async () => {
+  await test("7 bridge dies mid-request: TUI leg keeps working, fuse falls back to 60 s, still resolves", async () => {
     const b = fakeBridge(); await b.start();
     const r = rig(); const p = r.run(ASK); await until(() => b.requests.length === 1 && r.tui.calls.length === 1);
     b.die();
-    await until(() => live().some((t) => t.ms === 30000));
+    await until(() => live().some((t) => t.ms === 60000));
     assert.equal(r.tui.calls[0].aborted, false);
-    assert.deepEqual(live().map((t) => t.ms), [30000]);
+    assert.deepEqual(live().map((t) => t.ms), [60000]);
     r.tui.calls[0].res(true);
     assert.equal(await p, undefined); assert.equal(lastEntry(r, "approved_by_user").via, "tui");
     await b.stop();
@@ -227,7 +227,7 @@ const ASK = "foo-deploy now";
   await test("7b bridge dies, nobody answers: expired after the fallback fuse", async () => {
     const b = fakeBridge(); await b.start();
     const r = rig(); const p = r.run(ASK); await until(() => b.requests.length === 1);
-    b.die(); await until(() => live().some((t) => t.ms === 30000)); fire(30000);
+    b.die(); await until(() => live().some((t) => t.ms === 60000)); fire(60000);
     assert.equal((await p).block, true); assert.ok(lastEntry(r, "expired")); await b.stop();
   });
 
@@ -236,7 +236,7 @@ const ASK = "foo-deploy now";
       fuses = []; try { fs.unlinkSync(SOCK); } catch {}
       const b = fakeBridge(mode); await b.start();
       const r = rig(); const p = r.run(ASK); await until(() => b.requests.length === 1 && r.tui.calls.length === 1);
-      if (mode === "error") await until(() => live().some((t) => t.ms === 30000));
+      if (mode === "error") await until(() => live().some((t) => t.ms === 60000));
       r.tui.calls[0].res(true); assert.equal(await p, undefined, mode); await b.stop();
     }
   });
@@ -247,7 +247,7 @@ const ASK = "foo-deploy now";
     await new Promise((res) => child.stdout.once("data", res)); child.kill("SIGKILL"); await new Promise((res) => child.once("exit", res));
     assert.ok(fs.lstatSync(SOCK).isSocket(), "stale socket file should remain");
     const r = rig(); const t0 = Date.now(); const p = r.run(ASK); await until(() => r.tui.calls.length === 1);
-    assert.ok(Date.now() - t0 < 700); assert.equal(r.tui.calls[0].opts.timeout, 30000); r.tui.calls[0].res(false); await p;
+    assert.ok(Date.now() - t0 < 700); assert.equal(r.tui.calls[0].opts.timeout, 60000); r.tui.calls[0].res(false); await p;
   });
 
   await test("8 judge allows: no socket traffic at all, ai_allowed unchanged", async () => {
@@ -311,7 +311,7 @@ const ASK = "foo-deploy now";
     let r = rig({ hasUI: false }); const noUi = await WRITE(r, "/tmp/fixture-proj/a.fixture-ask");
     assert.equal(noUi.block, true); assert.equal(lastEntry(r, "blocked").category, "paths.askOnWrite");
     r = rig(); let p = WRITE(r, "/tmp/fixture-proj/a.fixture-ask"); await until(() => r.tui.calls.length === 1);
-    assert.equal(r.tui.calls[0].opts.timeout, 30000); r.tui.calls[0].res(false);
+    assert.equal(r.tui.calls[0].opts.timeout, 60000); r.tui.calls[0].res(false);
     assert.equal((await p).block, true); assert.equal(lastEntry(r, "blocked_by_user").via, "tui");
     r = rig(); p = WRITE(r, "/tmp/fixture-proj/a.fixture-ask"); await until(() => r.tui.calls.length === 1); r.tui.calls[0].res(true);
     assert.equal(await p, undefined); assert.equal(lastEntry(r, "approved_by_user").category, "paths.askOnWrite");
@@ -320,7 +320,7 @@ const ASK = "foo-deploy now";
 
   await test("13b askOnWrite expiry: fuse runs out → expired, not blocked_by_user", async () => {
     const r = rig(); const p = WRITE(r, "/tmp/fixture-proj/a.fixture-ask"); await until(() => r.tui.calls.length === 1);
-    fire(30000); assert.equal((await p).block, true); assert.ok(lastEntry(r, "expired")); assert.equal(lastEntry(r, "blocked_by_user"), undefined);
+    fire(60000); assert.equal((await p).block, true); assert.ok(lastEntry(r, "expired")); assert.equal(lastEntry(r, "blocked_by_user"), undefined);
   });
 
   await test("14 outside-workspace: 'yes' grants the DIRECTORY for the session; 'no' and expiry give their own reasons", async () => {
@@ -328,12 +328,12 @@ const ASK = "foo-deploy now";
     try {
       const READ = (r, p) => r.run(null, "read", { path: p });
       let r = rig(); let p = READ(r, "/var/outside-fixture/one.txt"); await until(() => r.tui.calls.length === 1);
-      assert.equal(r.tui.calls[0].opts.timeout, 30000); r.tui.calls[0].res(true);
+      assert.equal(r.tui.calls[0].opts.timeout, 60000); r.tui.calls[0].res(true);
       assert.equal(await p, undefined); assert.equal(lastEntry(r, "approved_by_user").category, "boundary");
       assert.equal(await READ(r, "/var/outside-fixture/two.txt"), undefined); assert.equal(r.tui.calls.length, 1, "directory granted");
       r = rig(); p = READ(r, "/var/outside-fixture/one.txt"); await until(() => r.tui.calls.length === 1); r.tui.calls[0].res(false);
       assert.match((await p).reason, /User denied access outside/);
-      r = rig(); p = READ(r, "/var/outside-fixture/one.txt"); await until(() => r.tui.calls.length === 1); fire(30000);
+      r = rig(); p = READ(r, "/var/outside-fixture/one.txt"); await until(() => r.tui.calls.length === 1); fire(60000);
       assert.match((await p).reason, /timed out/); assert.ok(lastEntry(r, "expired"));
     } finally { process.env.PI_SECURITY_CONFIG = prev; }
   });

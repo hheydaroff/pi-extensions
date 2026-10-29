@@ -228,7 +228,7 @@ const awsCases = [
 ];
 for (const c of awsCases) cases.push({ g: "AWS", cwd: REPO, ...c });
 
-// The fuse test waits out the real 30s timeout, so it is opt-in: SEC_SLOW=1.
+// The fuse test waits out the real 60s timeout, so it is opt-in: SEC_SLOW=1.
 // It is the only check proving a walk-away is logged as `expired` rather than
 // masquerading as a deliberate `blocked_by_user` — the gap that made every
 // historical approval rate ambiguous.
