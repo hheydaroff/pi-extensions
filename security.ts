@@ -58,6 +58,7 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as net from "node:net";
 import * as crypto from "node:crypto";
+import { classifyAwsCli, classifyAwsMcp, SECRET_GUIDANCE, ASK_DENIED_GUIDANCE, type AwsDecision } from "./aws-guard/classify";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -1028,9 +1029,61 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 			return undefined;
 		}
 
+		// ── AWS ──────────────────────────────────────────────────────────────────
+		// Reads AWS classifies as read run; secrets/credentials are blocked; everything else
+		// (changes, unclassified, unparseable) asks the human every time. No session grant and
+		// no AI approval: one "yes" covers exactly one call. Runs BEFORE the bypass list so a
+		// harmless-looking prefix (`git status; aws s3 rm ...`) cannot skip it.
+		const awsGate = async (toolName: string, dec: AwsDecision, payload: string): Promise<{ block: true; reason: string } | undefined> => {
+			if (dec.verdict === "allow") return undefined;
+			const items = dec.items.length ? dec.items.map((i) => `  • ${i}`).join("\n") : "  • (unparseable)";
+			const where = dec.profile ? `\nProfile: ${dec.profile}` : "";
+			const shown = payload.length > 700 ? payload.slice(0, 700) + " …" : payload;
+			if (dec.verdict === "block") {
+				const rule = "AWS secret/credential read";
+				ctx.ui.notify(`🛑 Security: ${rule}`, "error");
+				ctx.ui.setStatus("security", `⚠️ ${rule}`);
+				log({ tool: toolName, input: shown, rule, category: "aws.block", action: "blocked" });
+				emitBlocked(toolName, shown, rule, "aws.block");
+				return { block: true, reason: blockReason(`${rule}\n${items}${where}`, SECRET_GUIDANCE) };
+			}
+			const rule = "AWS change or unclassified operation";
+			if (!ctx.hasUI) {
+				log({ tool: toolName, input: shown, rule, category: "aws.ask", action: "blocked" });
+				emitBlocked(toolName, shown, rule, "aws.ask");
+				return { block: true, reason: blockReason(`${rule} (no UI to confirm)\n${items}${where}`, ASK_DENIED_GUIDANCE) };
+			}
+			const asked = await askUser(ctx, {
+				tool: toolName, input: shown, rule, category: "aws.ask",
+				label: `Approval needed: AWS ${dec.items[0] ?? "operation"}`,
+				title: "⚠️ AWS: not a plain read",
+				body: `Allow this AWS call?\n\nNot known to be read-only:\n${items}${where}\n\n${shown}\n\nThis approval covers this one call only.`,
+				timeoutMs: 30000,
+				announceDenial: true,
+			});
+			return asked.allowed ? undefined : { block: true, reason: blockReason(`${rule}\n${items}${where}`, ASK_DENIED_GUIDANCE) };
+		};
+
+		// AWS MCP server tools (run_script, get_presigned_url, ...), also when called from codemode.
+		{
+			const dec = classifyAwsMcp(event.toolName, event.input);
+			if (dec) {
+				const input = event.input as any;
+				const payload = typeof input?.code === "string" ? input.code : JSON.stringify(input ?? {});
+				return await awsGate(event.toolName, dec, payload);
+			}
+		}
+
 		// ── BASH ─────────────────────────────────────────────────────────────────
 		// Shared command gate — used by the bash tool and by spool_run code execution.
 		const checkCommandRules = async (toolName: string, cmd: string, full: boolean): Promise<{ block: true; reason: string } | undefined> => {
+
+			// AWS CLI first (heredoc bodies that are plain data are ignored, like the path scan below)
+			if (/\baws\b/.test(cmd)) {
+				const awsSrc = HEREDOC_EXECUTOR.test(cmd) ? cmd : cmd.replace(HEREDOC_RE, "");
+				const awsBlocked = await awsGate(toolName, classifyAwsCli(awsSrc), cmd);
+				if (awsBlocked) return awsBlocked;
+			}
 
 			// Fast-path bypass: if command matches any allowed pattern, skip all checks
 			if (compiled.bash.allowed.some(re => re.test(cmd))) {

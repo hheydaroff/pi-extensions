@@ -59,6 +59,10 @@ function runCase(c) {
       const before = prompts.length;
       const event = c.tool === "bash"
         ? { toolName: "bash", input: { command: cmd } }
+        : c.tool === "spool_run"
+        ? { toolName: "spool_run", input: { lang: "bash", code: cmd } }
+        : c.tool.startsWith("mcp__")
+        ? { toolName: c.tool, input: c.input }
         : { toolName: c.tool, input: { path: cmd } };
       let blocked = false, threw;
       try {
@@ -200,6 +204,29 @@ const cases = [
     want: true, judge: "allow", wantModelCalls: 1, wantActions: ["approved_by_ai", "blocked_by_user"],
     cmd: "sudo cat ~/Movies/x.txt" },
 ];
+
+// ── AWS guard: reads run, changes ask (one call only), secrets block ──────
+const AWSRUN = (code, extra = {}) => ({ code, aws_profile: "cn-x-admin", ...extra });
+const awsCases = [
+  { n: "bash read passes", tool: "bash", cmd: "aws ec2 describe-instances --profile cn-x-admin", want: false, wantBlock: false },
+  { n: "bash delete asks", tool: "bash", cmd: "aws s3 rm s3://b/k --recursive", want: true, wantBlock: true, wantBodyHas: "s3 rm" },
+  { n: "bash change asks; yes lets it run", tool: "bash", cmd: "aws ec2 stop-instances --instance-ids i-1", want: true, answer: true, wantBlock: false },
+  { n: "bash secret blocks without prompt", tool: "bash", cmd: "aws secretsmanager get-secret-value --secret-id s", want: false, wantBlock: true },
+  { n: "bash allowlist-prefix cannot hide aws", tool: "bash", cmd: "git status; aws iam delete-user --user-name u", want: true, wantBlock: true },
+  { n: "bash: commit message mentioning aws is data", tool: "bash", cmd: "git commit -q -F - <<'EOF'\nnote: never run aws ec2 stop-instances in docs\nEOF", want: false, wantBlock: false },
+  { n: "spool_run aws delete asks", tool: "spool_run", cmd: "aws ec2 terminate-instances --instance-ids i-1", want: true, wantBlock: true },
+  { n: "spool_run aws secret blocks", tool: "spool_run", cmd: "aws ssm get-parameter --name /a --with-decryption", want: false, wantBlock: true },
+  { n: "approval covers ONE call (no session grant)", tool: "bash", cmds: ["aws s3 rm s3://b/a", "aws s3 rm s3://b/b"], want: true, answer: true, wantRounds: [true, true] },
+  { n: "mcp run_script read passes", tool: "mcp__aws__aws___run_script", input: AWSRUN('r = await call_boto3(service_name="sts", operation_name="GetCallerIdentity")'), want: false, wantBlock: false },
+  { n: "mcp run_script delete asks, shows profile", tool: "mcp__aws__aws___run_script", input: AWSRUN('await call_boto3(service_name="s3", operation_name="DeleteBucket", params={"Bucket":"b"})'), want: true, wantBlock: true, wantBodyHas: "cn-x-admin" },
+  { n: "mcp run_script secret blocks", tool: "mcp__aws__aws___run_script", input: AWSRUN('await call_boto3(service_name="secretsmanager", operation_name="GetSecretValue", params={"SecretId":"s"})'), want: false, wantBlock: true },
+  { n: "mcp run_script dynamic op asks", tool: "mcp__aws__aws___run_script", input: AWSRUN('await call_boto3(service_name="s3", operation_name=op)'), want: true, wantBlock: true },
+  { n: "mcp presign upload asks", tool: "mcp__aws__aws___get_presigned_url", input: { requests: [{ operation: "upload", bucket: "b", key: "k" }] }, want: true, wantBlock: true },
+  { n: "mcp presign download passes", tool: "mcp__aws__aws___get_presigned_url", input: { requests: [{ operation: "download", bucket: "b", key: "k" }] }, want: false, wantBlock: false },
+  { n: "mcp docs search passes", tool: "mcp__aws__aws___search_documentation", input: { search_phrase: "x" }, want: false, wantBlock: false },
+  { n: "other mcp server untouched", tool: "mcp__ms365__list_mail", input: {}, want: false, wantBlock: false },
+];
+for (const c of awsCases) cases.push({ g: "AWS", cwd: REPO, ...c });
 
 // The fuse test waits out the real 30s timeout, so it is opt-in: SEC_SLOW=1.
 // It is the only check proving a walk-away is logged as `expired` rather than
