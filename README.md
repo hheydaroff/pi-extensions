@@ -47,12 +47,10 @@ After deploying, run `/reload` inside pi (or restart) to pick up changes.
 
 | Extension | What it does |
 |---|---|
-| **`review.ts`** | `/review` — code review command (inspired by Codex). Review a GitHub PR, a base branch, uncommitted changes, a specific commit, or a folder snapshot. Supports shared custom review instructions and a loop-fixing mode. |
 | **`cost-tracker.ts`** | Logs per-project AI spend to `~/.pi/agent/cost-log.jsonl`; `/costs` shows spend grouped by project and model. |
 | **`herdr-subagent/`** | `herdr-subagent` CLI + skill: run a separate pi agent in a visible Herdr pane. Live test suite in the folder. |
 | **`cron-scheduler.ts`** | `cron_schedule` tool — schedule recurring/one-shot prompts (standard 5-field cron, or `once`). Jobs persist in `~/.pi/agent/cron-jobs.json` and deliver results via Signal. |
 | **`spool.ts`** | Keeps oversized tool output out of context. Transparently spools large results to disk + FTS5 index, replacing them with a compact pointer. Adds `spool_run`, `spool_index`, `spool_search`, `spool_get` and `/spool`. |
-| **`update-checker.ts`** | Checks npm for a newer pi release and surfaces the right install command for your package manager. |
 | **`update-local-models.ts`** | `/update-local-models` — sync locally served models (e.g. LM Studio / Ollama) into `~/.pi/agent/models.json`. |
 | **`content-filter-repair.ts`** | On a DashScope content-filter error, finds the flagged history message(s), rewords them with Haiku, and retries (raw history untouched). |
 | **`dashscope-quota-retry.ts`** | Reclassifies DashScope's transient 429 `insufficient_quota` burst limit as retryable so pi's built-in retry/backoff runs. |
