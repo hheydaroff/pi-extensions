@@ -7,19 +7,6 @@ const CHANGELOG_URL =
   "https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/CHANGELOG.md";
 
 /**
- * Detect which package manager installed pi, and return the install command.
- */
-function getInstallCommand(): string {
-  const resolved = `${__dirname}\0${process.execPath || ""}`.toLowerCase();
-  if (resolved.includes("/pnpm/") || resolved.includes("/.pnpm/"))
-    return `pnpm install -g ${PACKAGE_NAME}`;
-  if (resolved.includes("/yarn/") || resolved.includes("/.yarn/"))
-    return `yarn global add ${PACKAGE_NAME}`;
-  // default to npm
-  return `npm install -g ${PACKAGE_NAME}`;
-}
-
-/**
  * Fetch the latest version from the npm registry.
  */
 async function fetchLatestVersion(): Promise<string | undefined> {
@@ -52,12 +39,11 @@ export default function (pi: ExtensionAPI) {
     );
 
     if (choice === "🚀 Update and restart now") {
-      const cmd = getInstallCommand();
-      ctx.ui.notify(`Running: ${cmd}`, "info");
+      // pi is a managed install now: only `pi update` swaps the active release.
+      // (`npm install -g` installs a copy the pi launcher never uses.)
+      ctx.ui.notify("Running: pi update", "info");
 
-      const result = await pi.exec(cmd.split(" ")[0], cmd.split(" ").slice(1), {
-        timeout: 120_000,
-      });
+      const result = await pi.exec("pi", ["update"], { timeout: 180_000 });
 
       if (result.code === 0) {
         ctx.ui.notify(
