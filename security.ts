@@ -630,8 +630,30 @@ export default function (pi: ExtensionAPI) {
 		sessionBoundaryGrants.clear();
 	}
 
+	// Decision ledger: one JSONL line per decision, outside the session file, so the weekly retro can
+	// read across sessions and children. Log-only: it never changes a verdict and never throws.
+	const DECIDED_BY: Record<AuditEntry["action"], string> = {
+		blocked: "rule", blocked_by_user: "owner", approved_by_user: "owner", expired: "timeout",
+		approved_by_ai: "judge", escalated_to_user: "judge", judge_unavailable: "judge",
+	};
+	function ledger(entry: AuditEntry) {
+		try {
+			const file = process.env.PI_APPROVAL_LEDGER || path.join(os.homedir(), ".pi", "agent", "approval-ledger.jsonl");
+			const rec = {
+				ts: new Date().toISOString(), tool: entry.tool, category: entry.category, rule: entry.rule,
+				action: entry.action, decided_by: DECIDED_BY[entry.action], via: entry.via,
+				aiReason: entry.aiReason, aiConfidence: entry.aiConfidence,
+				sha: crypto.createHash("sha256").update(entry.input).digest("hex").slice(0, 16),
+				input: entry.input.slice(0, 300), cwd: process.cwd(),
+				child: !!process.env.HERDR_SUBAGENT, pane: process.env.HERDR_PANE_ID,
+			};
+			fs.appendFileSync(file, JSON.stringify(rec) + "\n", { mode: 0o600 });
+		} catch { /* the ledger must never break a security decision */ }
+	}
+
 	function log(entry: AuditEntry) {
 		pi.appendEntry("security-log", entry);
+		ledger(entry);
 		// Hard blocks never prompt, so the phone would otherwise never hear about them. Ask-type rules without a UI
 		// and the cwd boundary are left out: those are not "the rule said never".
 		if (entry.action === "blocked" && !/ask|boundary/i.test(entry.category)) sendBlockedFyi(entry.rule, process.cwd(), sessionLabel());

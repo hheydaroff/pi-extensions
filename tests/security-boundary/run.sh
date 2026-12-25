@@ -22,4 +22,15 @@ npx --no-install esbuild ../../security.ts \
   --outfile=sec-ext.cjs
 
 # hard cap: a deadlocked fake-timer test must not hang the session (macOS has no `timeout`)
+export PI_APPROVAL_LEDGER="$(mktemp -t ledger.XXXXXX)"
 perl -e 'alarm 120; exec @ARGV' node harness.cjs
+
+# ledger: log-only, one valid JSON line per decision, no verdict change
+n=$(wc -l < "$PI_APPROVAL_LEDGER" | tr -d ' ')
+[[ "$n" -gt 0 ]] || { echo "LEDGER EMPTY"; exit 1; }
+node -e '
+const L=require("fs").readFileSync(process.env.PI_APPROVAL_LEDGER,"utf8").trim().split("\n").map(JSON.parse);
+for(const r of L){for(const k of ["ts","tool","category","rule","action","decided_by","sha","cwd"]) if(r[k]===undefined){console.error("missing "+k,r);process.exit(1)}}
+console.log("ledger ok: "+L.length+" records, decided_by="+[...new Set(L.map(r=>r.decided_by))].join(","));
+'
+rm -f "$PI_APPROVAL_LEDGER"
