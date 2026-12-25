@@ -317,6 +317,9 @@ async function spawnCmd(argv, io) {
 	if (!provider || !model) die("no provider/model: pass --provider and --model (PI_PROVIDER/PI_MODEL unset)");
 	const piArgs = ["--provider", provider, "--model", model, "--thinking", thinking];
 	if (opts.tools) piArgs.push("--tools", opts.tools);
+	// Extra pi flags for this run (e.g. HERDR_SUBAGENT_PI_ARGS="-ns" to disable skills/memory).
+	const extraPiArgs = (process.env.HERDR_SUBAGENT_PI_ARGS ?? "").trim();
+	if (extraPiArgs) piArgs.push(...extraPiArgs.split(/\s+/).filter(Boolean));
 
 	const cwd = opts.cwd ? resolve(opts.cwd) : process.cwd();
 	if (!existsSync(cwd) || !statSync(cwd).isDirectory()) die(`--cwd is not a directory: ${cwd}`);
@@ -467,6 +470,76 @@ async function waitCmd(argv, io) {
 	}
 }
 
+const WATCH_DEFAULT_S = 540;
+const WATCH_CAP_S = 840; // stays under the 900 s cap of a foreground tool call
+const WATCH_QUIET_S = 600;
+
+/**
+ * Pure verdict for one `watch` poll. `states`: [{ name, status }], status null = pane gone.
+ * Blocked wins (exit 3, a human must answer); otherwise any child that is no longer working
+ * ends the watch (exit 0). null = keep waiting.
+ */
+export function watchVerdict(states) {
+	const blocked = states.filter((s) => s.status === "blocked").map((s) => s.name);
+	if (blocked.length) return { code: 3, names: blocked };
+	const finished = states.filter((s) => s.status !== "working").map((s) => s.name);
+	if (finished.length) return { code: 0, names: finished };
+	return null;
+}
+
+function quietFor(name, nowMs) {
+	const f = sessionOf(name);
+	try {
+		return f ? Math.max(0, Math.round((nowMs - statSync(f).mtimeMs) / 1000)) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Bounded wait over several children, one table out. Replaces `sleep N; herdr-subagent list` loops.
+ * Returns as soon as ANY watched child stops working (exit 0), is blocked (exit 3), or after --max
+ * seconds (exit 124, nothing finished). `quiet` = seconds since the child's transcript last grew;
+ * a working child quiet for more than --quiet seconds is flagged QUIET (a long tool call also looks
+ * quiet, so it is a prompt to `peek`, not proof of a hang).
+ */
+async function watchCmd(argv, io) {
+	requireParent();
+	const { opts, rest } = parse(argv, { max: "str", quiet: "str" });
+	const max = Math.min(positiveNumber(opts.max ?? WATCH_DEFAULT_S, "--max"), WATCH_CAP_S);
+	const quietLimit = positiveNumber(opts.quiet ?? WATCH_QUIET_S, "--quiet");
+	const names = rest.length ? rest.map(resolveName) : null;
+	const deadline = Date.now() + max * 1000;
+	const snapshot = () => {
+		const agents = (herdr(["agent", "list"]).agents ?? []).filter((a) => a.name?.startsWith(PREFIX));
+		const wanted = names ?? agents.map((a) => a.name);
+		return wanted.map((n) => ({ name: n, status: agents.find((a) => a.name === n)?.agent_status ?? null }));
+	};
+	const table = (states) =>
+		states
+			.map((s) => {
+				const q = quietFor(s.name, Date.now());
+				const flag = s.status === "working" && q !== null && q > quietLimit ? "  QUIET" : "";
+				return `${s.name}\t${s.status ?? "gone"}\tquiet=${q ?? "?"}s${flag}`;
+			})
+			.join("\n");
+	if (!snapshot().length) return io.out.write("No subagents.\n");
+	for (;;) {
+		const states = snapshot();
+		const v = watchVerdict(states);
+		if (v) {
+			io.out.write(`${table(states)}\n${v.code === 3 ? "BLOCKED (peek, then tell the user)" : "FINISHED"}: ${v.names.join(", ")}\n`);
+			if (v.code) throw new CliError("", v.code);
+			return;
+		}
+		if (Date.now() >= deadline) {
+			io.out.write(`${table(states)}\nNOTHING FINISHED in ${max}s; watch again\n`);
+			throw new CliError("", 124);
+		}
+		await sleep(5000);
+	}
+}
+
 function resultCmd(argv, io) {
 	requireParent();
 	const name = resolveName(argv[0]);
@@ -504,13 +577,14 @@ const HELP = `herdr-subagent <command>
   status <name>
   send <name> [--follow-up] "<message>"|-
   wait <name> [--timeout seconds=${DEFAULT_WAIT_S}]     prints the last reply; exit 1 = child failed, 3 = blocked, 124 = timeout
+  watch [name...] [--max ${WATCH_DEFAULT_S}] [--quiet ${WATCH_QUIET_S}]   bounded wait over several children (default: all); returns when ANY stops working; exit 0 finished, 3 blocked, 124 none finished
   result <name>                                        last reply (works after the child exited)
   peek <name> [--lines N]                              visible pane text (diagnose blocked/stuck children)
   stop <name>                                          closes the pane; transcript is kept
 Names get the "${PREFIX}" prefix automatically. Must run inside a Herdr pane (HERDR_ENV=1).
 `;
 
-const COMMANDS = { spawn: spawnCmd, list: listCmd, status: statusCmd, send: sendCmd, wait: waitCmd, result: resultCmd, peek: peekCmd, stop: stopCmd };
+const COMMANDS = { spawn: spawnCmd, list: listCmd, status: statusCmd, send: sendCmd, wait: waitCmd, watch: watchCmd, result: resultCmd, peek: peekCmd, stop: stopCmd };
 
 export async function main(argv, io = { out: process.stdout, err: process.stderr }) {
 	const [cmd, ...args] = argv;

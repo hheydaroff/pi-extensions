@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NAME_RE, parse, readLatestReply, resolveName, sanitizeText, trustArgs, CHILD_ENV_VARS, CliError } from "./herdr-subagent.mjs";
+import { NAME_RE, parse, readLatestReply, resolveName, sanitizeText, trustArgs, watchVerdict, CHILD_ENV_VARS, CliError } from "./herdr-subagent.mjs";
 
 const CLI = fileURLToPath(new URL("./herdr-subagent.mjs", import.meta.url));
 const LIVE = process.env.HERDR_ENV === "1" && !process.env.HERDR_SUBAGENT;
@@ -109,6 +109,15 @@ describe("unit: parse", () => {
 	test("missing value", () => assert.throws(() => parse(["--name"], spec), /needs a value/));
 	test("prototype keys are not options", () => { for (const k of ["constructor", "__proto__", "toString", "hasOwnProperty"]) assert.throws(() => parse([`--${k}`, "x"], spec), /unknown option/); });
 	test("empty", () => assert.deepEqual(parse([], spec), { opts: {}, rest: [] }));
+});
+
+describe("unit: watchVerdict", () => {
+	const s = (name, status) => ({ name, status });
+	test("all working -> keep waiting", () => assert.equal(watchVerdict([s("sa-a", "working"), s("sa-b", "working")]), null));
+	test("any idle/done/gone ends the watch", () => {
+		for (const st of ["idle", "done", null]) assert.deepEqual(watchVerdict([s("sa-a", "working"), s("sa-b", st)]), { code: 0, names: ["sa-b"] });
+	});
+	test("blocked beats finished (a human must answer first)", () => assert.deepEqual(watchVerdict([s("sa-a", "idle"), s("sa-b", "blocked")]), { code: 3, names: ["sa-b"] }));
 });
 
 describe("unit: trustArgs (never let the prompt's Enter answer a trust dialog)", () => {
