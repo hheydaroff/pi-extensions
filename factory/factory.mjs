@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEngine } from "./lib/engine.mjs";
-import { git, mainTop } from "./lib/git.mjs";
+import { exitCode, formatDoctor, runDoctor } from "./lib/doctor.mjs";
+import { git, mainTop, sh } from "./lib/git.mjs";
 import { parseReview } from "./lib/judge.mjs";
 import { herdrRunner } from "./lib/runner.mjs";
 import { find, openStore, TERMINAL, validateTask } from "./lib/store.mjs";
@@ -55,6 +56,12 @@ function statusText(data) {
 async function main(argv) {
 	const o = parseArgs(argv), cmd = o._[0];
 	if (!cmd || cmd === "help") return console.log(HELP), 0;
+	if (cmd === "doctor") {
+		const top = mainTop(o.repo ? path.resolve(o.repo) : process.cwd()) || (o.repo ? path.resolve(o.repo) : process.cwd());
+		const checks = runDoctor({ exec: sh, top, env: ENV, home: HOME });
+		console.log(o.json ? JSON.stringify(checks, null, 2) : formatDoctor(checks));
+		return exitCode(checks);
+	}
 	const c = context(o);
 	const { engine, store } = c;
 	const mutating = ["add", "tick", "run", "ship", "retry", "abandon", "result", "plan-accept", "import"].includes(cmd) || (cmd === "plan");
@@ -175,6 +182,7 @@ const HELP = `factory <command>
   result <id> merged|closed|changes_requested   record your verdict (feeds report)
   report [--days 30]       outcomes, cost, rework and needs-human rates
   hook install             pre-push hook: lane/* pushes need scripts/verify.sh green
+  doctor [--json]          preflight: git, tools, verify.sh, hook, remote CLI; exit 1 if any FAIL
   Store: <repo>/.factory (or $FACTORY_DIR). Never merges; never pushes anything but lane/<id>.`;
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
