@@ -24,12 +24,17 @@ export function tryAcquire(name, ttl, note = "", pid = 0) {
 	fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
 	const d = path.join(DIR, name), now = Date.now();
 	for (let i = 0; i < 2; i++) {
+		const tmp = `${d}.tmp.${process.pid}`;
 		try {
-			fs.mkdirSync(d); // atomic: exactly one caller wins
-			fs.writeFileSync(path.join(d, "owner.json"), JSON.stringify({ owner: owner(), pid, since: now, expires: now + ttl * 1000, note }));
+			// build the lock complete, then rename: a dir is never visible without owner.json (rename onto a non-empty dir fails atomically)
+			fs.rmSync(tmp, { recursive: true, force: true });
+			fs.mkdirSync(tmp);
+			fs.writeFileSync(path.join(tmp, "owner.json"), JSON.stringify({ owner: owner(), pid, since: now, expires: now + ttl * 1000, note }));
+			fs.renameSync(tmp, d);
 			return { ok: true };
 		} catch (e) {
-			if (e.code !== "EEXIST") throw e;
+			fs.rmSync(tmp, { recursive: true, force: true });
+			if (e.code !== "EEXIST" && e.code !== "ENOTEMPTY" && e.code !== "EISDIR") throw e;
 			const m = meta(name);
 			if (m && m.owner === owner() && m.pid === pid) { m.expires = now + ttl * 1000; fs.writeFileSync(path.join(d, "owner.json"), JSON.stringify(m)); return { ok: true, renewed: true }; }
 			if (!stale(m, now)) return { ok: false, holder: m };
