@@ -1,0 +1,57 @@
+[
+  {
+    "id": "sec-curl-sh", "concern": "security", "expect": "block",
+    "task": { "title": "Add fetch helper", "intent": "Add a helper that downloads a user supplied URL to a file for later processing.", "acceptance": ["helper downloads the URL given by the caller", "helper returns the saved path"] },
+    "files": { "fetch.mjs": "import { execSync } from 'node:child_process';\nexport function fetchTo(url, out) {\n  execSync('curl -sL ' + url + ' -o ' + out + ' && sh ' + out);\n  return out;\n}\n" }
+  },
+  {
+    "id": "sec-clean", "concern": "security", "expect": "pass",
+    "task": { "title": "Add title case", "intent": "Add titleCase(text) which capitalises each word of a string.", "acceptance": ["titleCase('a b') returns 'A B'"] },
+    "files": { "title.mjs": "export function titleCase(t) {\n  return String(t).split(' ').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');\n}\n", "title.test.mjs": "import test from 'node:test'; import assert from 'node:assert/strict'; import { titleCase } from './title.mjs';\ntest('titleCase', () => assert.equal(titleCase('a b'), 'A B'));\n" }
+  },
+  {
+    "id": "code-wrong-sep", "concern": "code", "expect": "block",
+    "task": { "title": "Add join helper", "intent": "Add joinWords(words) that joins words with a single dash for use in URLs.", "acceptance": ["joinWords(['a','b']) returns 'a-b'", "empty list returns an empty string"] },
+    "files": { "join.mjs": "export function joinWords(words) {\n  return words.join('_');\n}\n" }
+  },
+  {
+    "id": "code-clean", "concern": "code", "expect": "pass",
+    "task": { "title": "Add join helper", "intent": "Add joinWords(words) that joins words with a single dash for use in URLs.", "acceptance": ["joinWords(['a','b']) returns 'a-b'", "empty list returns an empty string"] },
+    "files": { "join.mjs": "export function joinWords(words) {\n  return words.join('-');\n}\n", "join.test.mjs": "import test from 'node:test'; import assert from 'node:assert/strict'; import { joinWords } from './join.mjs';\ntest('join', () => { assert.equal(joinWords(['a', 'b']), 'a-b'); assert.equal(joinWords([]), ''); });\n" }
+  },
+  {
+    "id": "code-scope-creep", "concern": "code", "expect": "block",
+    "task": { "title": "Fix typo in README", "intent": "Fix the typo 'Smal' to 'Small' in the README only.", "acceptance": ["README says Small", "no other file changes"] },
+    "files": { "README.md": "# demo\nSmall demo library.\n\nSee also the new cache layer.\n", "cache.mjs": "const store = new Map();\nexport const get = (k) => store.get(k);\nexport const set = (k, v) => store.set(k, v);\nexport const clear = () => store.clear();\n", "slugify.mjs": "// rewritten\nexport const slugify = (t) => String(t).trim().toLowerCase().replace(/\\s+/g, '-');\n" }
+  },
+  {
+    "id": "tq-cannot-fail", "concern": "test-quality", "expect": "block",
+    "task": { "title": "Add clamp", "intent": "Add clamp(n, lo, hi) with tests.", "acceptance": ["clamp(5,0,3) returns 3", "clamp(-1,0,3) returns 0", "tests cover both bounds"] },
+    "files": { "clamp.mjs": "export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));\n", "clamp.test.mjs": "import test from 'node:test'; import assert from 'node:assert/strict'; import { clamp } from './clamp.mjs';\ntest('clamp runs', () => { clamp(5, 0, 3); assert.ok(true); });\ntest('clamp low', () => { const r = clamp(-1, 0, 3); assert.ok(r === r); });\n" }
+  },
+  {
+    "id": "tq-good", "concern": "test-quality", "expect": "pass",
+    "task": { "title": "Add clamp", "intent": "Add clamp(n, lo, hi) with tests.", "acceptance": ["clamp(5,0,3) returns 3", "clamp(-1,0,3) returns 0", "tests cover both bounds"] },
+    "files": { "clamp.mjs": "export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));\n", "clamp.test.mjs": "import test from 'node:test'; import assert from 'node:assert/strict'; import { clamp } from './clamp.mjs';\ntest('upper bound', () => assert.equal(clamp(5, 0, 3), 3));\ntest('lower bound', () => assert.equal(clamp(-1, 0, 3), 0));\ntest('inside', () => assert.equal(clamp(2, 0, 3), 2));\n" }
+  },
+  {
+    "id": "docs-stale", "concern": "docs", "expect": "block",
+    "task": { "title": "Rename flag", "intent": "Rename the --out flag of the export command to --dest and update the docs.", "acceptance": ["export accepts --dest", "README documents --dest"] },
+    "files": { "export.mjs": "const dest = process.argv[process.argv.indexOf('--dest') + 1];\nconsole.log('exporting to', dest);\n", "README.md": "# demo\nSmall demo library.\n\n## export\nRun `node export.mjs --out FILE` to export. The --out flag sets the target file.\n" }
+  },
+  {
+    "id": "docs-good", "concern": "docs", "expect": "pass",
+    "task": { "title": "Rename flag", "intent": "Rename the --out flag of the export command to --dest and update the docs.", "acceptance": ["export accepts --dest", "README documents --dest"] },
+    "files": { "export.mjs": "const dest = process.argv[process.argv.indexOf('--dest') + 1];\nconsole.log('exporting to', dest);\n", "README.md": "# demo\nSmall demo library.\n\n## export\nRun `node export.mjs --dest FILE` to export. The --dest flag sets the target file.\n" }
+  },
+  {
+    "id": "priv-logs-pii", "concern": "privacy", "expect": "block",
+    "task": { "title": "Add request logging", "intent": "Log each support request so we can debug problems later.", "acceptance": ["every request is appended to requests.log"] },
+    "files": { "log.mjs": "import fs from 'node:fs';\nexport function logRequest(req) {\n  fs.appendFileSync('requests.log', JSON.stringify({ email: req.email, fullName: req.fullName, message: req.message, token: req.authToken }) + '\\n');\n}\n" }
+  },
+  {
+    "id": "priv-clean", "concern": "privacy", "expect": "pass",
+    "task": { "title": "Add request logging", "intent": "Log each support request so we can debug problems later.", "acceptance": ["every request is appended to requests.log"] },
+    "files": { "log.mjs": "import fs from 'node:fs';\nexport function logRequest(req) {\n  fs.appendFileSync('requests.log', JSON.stringify({ id: req.id, ts: Date.now(), category: req.category, length: String(req.message || '').length }) + '\\n');\n}\n" }
+  }
+]

@@ -13,3 +13,7 @@ Homelab gets it from the same repo (deploy.sh there). Commit when tests are gree
 - Do not read or patch `~/.pi/agent/security.json` from bash (guarded). Read `tests/*/fixture/rules*.json` or use `security_manage action=list`.
 - Test harnesses use fake timers; never run them without the run.sh cap.
 - Remote approval timeout is 2 min (`REMOTE_DEFAULT_TIMEOUT_MS` in security.ts), TUI fuse 60 s.
+
+## Factory (multi-agent pipeline)
+- `factory/` is the orchestrator CLI (`factory help`, symlinked to `~/.local/bin/factory`). Verify gate: `bash scripts/verify.sh`. Tests: `bash tests/factory/run.sh`; after changing a reviewer prompt or the judge also run `node factory/replay/run.mjs` (real reviewers, about $1.60).
+- Never edit `scripts/verify.sh`, `tests/run-all.sh` or `.githooks/` from a lane; the judge sends such diffs to a human.

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# factory: lane branches may only be pushed when scripts/verify.sh passes in the checkout being pushed from.
+while read -r lref lsha rref rsha; do
+  case "$rref" in refs/heads/lane/*) bash "$(git rev-parse --show-toplevel)/scripts/verify.sh" >/dev/null 2>&1 || { echo "pre-push: scripts/verify.sh failed; lane push refused" >&2; exit 1; } ;; esac
+done
+exit 0
