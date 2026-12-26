@@ -324,7 +324,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 
 	// ---------- manual controls ----------
 	function mutate(id, fn) { const data = store.load(), t = find(data, id); if (!t) return { ok: false, error: `no task ${id}` }; const r = fn(t, data); store.save(data); return { ok: true, ...r }; }
-	const retry = (id, noteText = "") => mutate(id, (t) => { if (t.state !== "needs_human") return { error: `task is ${t.state}` }; t.round = 0; t.reason = ""; startBuild(t, noteText ? `- (from the owner) ${noteText}` : ""); return {}; });
+	const retry = (id, noteText = "") => mutate(id, (t) => { if (!["needs_human", "ship_ready"].includes(t.state)) return { error: `task is ${t.state}` }; t.round = 0; t.reason = ""; startBuild(t, noteText ? `- (from the owner) ${noteText}` : ""); return {}; });
 	const abandon = (id, { removeWt = false } = {}) => mutate(id, (t) => { for (const a of t.agents || []) runner.stop(a.name); for (const r of Object.values(t.reviews || {})) if (r.name) runner.stop(r.name); t.state = "abandoned"; log(t, "abandoned by owner"); record(t, "abandoned"); if (removeWt && t.worktree) removeWorktree(top, t.worktree, t.branch, { deleteBranch: true }); return {}; });
 	const humanResult = (id, result) => mutate(id, (t) => { t.human_result = result; log(t, `human result: ${result}`); record(t, "human_result", { human_result: result }); return {}; });
 
