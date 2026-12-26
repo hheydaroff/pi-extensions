@@ -83,6 +83,30 @@ export function check(group: string, pane: string, child: boolean, cfg = loadCfg
 	return { kind: "ok" };
 }
 
+/** True when this child already used its allowed extensions; the owner then raises the cap in spend-caps.json instead. */
+export const extensionsExhausted = (extensions: number, cfg = loadCfg()): boolean => extensions >= cfg.maxExtensions;
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === "EPERM"; } };
+/**
+ * Run `fn` while holding the group's ask lock, so when several children hit the session cap together only one
+ * prompts the owner; the rest wait here and re-check afterwards (the answer is already on disk). A lock whose
+ * holder process died is taken over. `fn` gets no timeout: the owner may take as long as they need.
+ */
+export async function withAskLock<T>(group: string, fn: () => Promise<T>, pollMs = 300): Promise<T> {
+	const d = path.join(groupDir(group), "_ask.lock");
+	fs.mkdirSync(groupDir(group), { recursive: true, mode: 0o700 });
+	for (;;) {
+		try { fs.mkdirSync(d); fs.writeFileSync(path.join(d, "pid"), String(process.pid)); break; }
+		catch (e: any) {
+			if (e?.code !== "EEXIST") throw e;
+			const pid = Number(fs.readFileSync(path.join(d, "pid"), "utf8").trim() || 0);
+			if (!pid || !alive(pid)) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* raced */ } continue; }
+			await new Promise((r) => setTimeout(r, pollMs));
+		}
+	}
+	try { return await fn(); } finally { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } }
+}
+
 /** Owner said yes. Only security.ts calls this, after a human (rule-free) approval. */
 export function extend(group: string, pane: string, scope: "child" | "session", cfg = loadCfg()): number {
 	if (scope === "session") {

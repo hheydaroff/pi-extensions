@@ -80,9 +80,19 @@ t("parent has no child cap", () => { spend.record("p", "parent", false, 30); ass
 t("recorded() lets a resumed session continue", () => { spend.record("r", "p1", false, 12.5, "x"); assert.equal(spend.recorded("r", "p1"), 12.5); assert.equal(spend.recorded("r", "other"), 0); });
 t("role stored and kept on later records", () => { spend.record("ro", "c", true, 1, "scout"); spend.record("ro", "c", true, 2); assert.equal(JSON.parse(fs.readFileSync(path.join(sd, "ro", "c.json"), "utf8")).role, "scout"); });
 t("declined session cap stops everyone without asking again", () => { spend.record("st", "a", false, 30); spend.record("st", "b", false, 30); assert.equal(spend.check("st", "a", false).stopped, false); spend.stopSession("st"); assert.equal(spend.check("st", "b", false).stopped, true); assert.equal(spend.extend("st", "a", "session"), 75); assert.notEqual(spend.check("st", "b", false).kind, "cap"); });
+t("extensionsExhausted follows maxExtensions", () => { assert.equal(spend.extensionsExhausted(1), false); assert.equal(spend.extensionsExhausted(2), true); });
+const later = [];
+later.push(["ask lock: one holder at a time, dead holder taken over", async () => {
+  const order = []; const slow = spend.withAskLock("lk", async () => { order.push("a1"); await new Promise((r) => setTimeout(r, 150)); order.push("a2"); }, 20);
+  await new Promise((r) => setTimeout(r, 30));
+  const second = spend.withAskLock("lk", async () => { order.push("b"); }, 20);
+  await Promise.all([slow, second]); assert.deepEqual(order, ["a1", "a2", "b"]);
+  const d = path.join(sd, "lk", "_ask.lock"); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "pid"), "999999");
+  assert.equal(await spend.withAskLock("lk", async () => "got", 20), "got");
+}]);
 t("identity role", () => { assert.equal(lane.identity({ HERDR_SUBAGENT: "1", HERDR_SUBAGENT_ROLE: "scout" }).role, "scout"); assert.equal(lane.identity({ HERDR_SUBAGENT: "1" }).role, "unknown"); assert.equal(lane.identity({}).role, "parent"); });
 t("groups are isolated", () => assert.equal(spend.check("zzz", "x", true).kind, "ok"));
 t("config override", () => { const f = path.join(tmp, "cfg.json"); fs.writeFileSync(f, JSON.stringify({ child: 3, session: -1 })); process.env.PI_SPEND_CONFIG = f; assert.deepEqual([spend.loadCfg().child, spend.loadCfg().session], [3, 50]); });
 t("protected state pattern", () => { for (const s of ["/x/herdr-subagent/spend/g/c.json", "spend-caps.json", "approval-ledger.jsonl", "network-allowlist.json"]) assert.ok(spend.PROTECTED_STATE.test(s)); assert.ok(!spend.PROTECTED_STATE.test("src/main.ts")); });
 
-console.log(`${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
+(async () => { for (const [name, fn] of later) { try { await fn(); n++; } catch (e) { bad++; console.log("FAIL", name, "\n ", e.message); } } console.log(`${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0); })();

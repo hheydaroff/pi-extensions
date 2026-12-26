@@ -133,5 +133,22 @@ async function session({ role = "child", cwd = wt, answers = [] } = {}) {
     const r = await b.bash("ls"); assert.equal(r.blocked, true); assert.equal(b.prompts.length, 0); assert.match(r.reason, /already declined/);
     delete process.env.TEST_GROUP;
   });
+  await t("child at cap with 2 extensions used is stopped without a prompt", async () => {
+    const spend = require("./spend.cjs"); const group = `grp${process.pid}-ext`; process.env.TEST_GROUP = group;
+    const pane = `pane${seq + 1}`; spend.record(group, pane, true, 9.9, "scout");
+    spend.extend(group, pane, "child"); spend.extend(group, pane, "child"); // cap now 20
+    spend.record(group, pane, true, 20.5, "scout");
+    const s = await session({ answers: [true] }); await s.spendMsg(0.01);
+    const r = await s.bash("ls"); assert.equal(r.blocked, true); assert.equal(s.prompts.length, 0); assert.match(r.reason, /already used its 2 extensions/);
+    delete process.env.TEST_GROUP;
+  });
+  await t("two children at the session cap at once: one prompt, the other follows the answer", async () => {
+    const spend = require("./spend.cjs"); const group = `grp${process.pid}-race`; process.env.TEST_GROUP = group;
+    for (let i = 0; i < 5; i++) spend.record(group, `q${i}`, false, 10.1);
+    const a = await session({ answers: [true] }), b = await session({ answers: [true] });
+    const [ra, rb] = await Promise.all([a.bash("ls"), b.bash("ls")]);
+    assert.equal(a.prompts.length + b.prompts.length, 1); assert.equal(ra.blocked || rb.blocked, false);
+    delete process.env.TEST_GROUP;
+  });
   console.log(`child: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
 })();

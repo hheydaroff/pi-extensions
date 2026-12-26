@@ -1090,12 +1090,23 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 		}
 		const cfg = spend.loadCfg();
 		if (!ctx.hasUI) { spendStopped = true; return { block: true, reason: `🛑 ${st.scope} spend cap reached (${money(st.spent)} of ${money(st.cap)}), no UI to ask. Write HANDOFF-<name>.md and stop.` }; }
-		const over = st.extensions >= cfg.maxExtensions ? `\nThis is extension ${st.extensions + 1}; the usual limit is ${cfg.maxExtensions}.` : "";
+		if (st.scope === "child" && spend.extensionsExhausted(st.extensions, cfg)) {
+			spendStopped = true;
+			ledgerWrite({ action: "spend_stopped", decided_by: "rule", rule: "child-cap", category: "spend", spent: st.spent, cap: st.cap, note: `extension limit ${cfg.maxExtensions} used` });
+			return { block: true, reason: `🛑 Spend cap reached (${money(st.spent)} of ${money(st.cap)}) and this child already used its ${cfg.maxExtensions} extensions. Stop now: write your state and next step to HANDOFF-<name>.md, then end your turn. The owner can restart you with a higher cap.` };
+		}
 		const add = st.scope === "session" ? cfg.extendSession : cfg.extendChild;
+		const ask = async (): Promise<{ block: true; reason: string } | undefined> => {
+		// another child may have got an answer while we waited for the lock
+		if (st.scope === "session") {
+			const again = spend.check(id.group, id.pane, id.child);
+			if (again.kind === "cap" && again.stopped) { spendStopped = true; return { block: true, reason: "🛑 The owner already declined to extend the session spend cap. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn." }; }
+			if (again.kind !== "cap") return undefined;
+		}
 		const r = await confirmBlocked(ctx, {
 			label: `Approval needed: ${st.scope} spend cap reached`,
 			title: "💸 Spend cap reached",
-			body: `${id.child ? `Child ${id.pane}` : "This session"}: ${money(st.spent)} spent, ${st.scope} cap ${money(st.cap)}.${over}\n\nYes = extend by ${money(add)}.  No = stop and write a handoff.`,
+			body: `${id.child ? `Child ${id.pane}` : "This session"}: ${money(st.spent)} spent, ${st.scope} cap ${money(st.cap)}.\n\nYes = extend by ${money(add)}.  No = stop and write a handoff.`,
 			timeoutMs: undefined,
 		});
 		const yes = APPROVED.includes(r.res);
@@ -1104,6 +1115,8 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 		spendStopped = true;
 		if (st.scope === "session") spend.stopSession(id.group);
 		return { block: true, reason: `🛑 ${st.scope} spend cap reached (${money(st.spent)} of ${money(st.cap)}) and the owner declined to extend it. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn.` };
+		};
+		return st.scope === "session" ? spend.withAskLock(id.group, ask) : ask();
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
