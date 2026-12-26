@@ -15,6 +15,7 @@ export function createReview(exec, remote, { title, bodyFile, base, branch, cwd 
 	if (remote.provider === "github") return exec("gh", ["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", bodyFile], { cwd });
 	if (remote.provider === "gitlab") return exec("glab", ["mr", "create", "--draft", "--target-branch", base, "--source-branch", branch, "--title", title, "--description-file", bodyFile, "--yes"], { cwd });
 	if (remote.provider === "bitbucket") return exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", branch, "--dest", base, "--draft"], { cwd });
+	if (remote.provider === "forgejo") return exec("tea", ["pr", "create", "--base", base, "--head", branch, "--title", `Draft: ${title}`, "--description", fs.readFileSync(bodyFile, "utf8")], { cwd });
 	return null;
 }
 export const render = (tpl, v) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (v[k] ?? ""));
@@ -305,6 +306,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		const result = { ok: true, branch: t.branch, provider: remote.provider };
 		if (remote.provider === "none" || remote.provider === "unknown") { t.state = "shipped"; t.pr = null; log(t, `no usable remote (${remote.provider}): branch ${t.branch} is ready locally`); record(t, "shipped_local"); store.save(data); return { ...result, note: "no remote; branch ready locally", body: path.join(runDir(t), "pr-body.md") }; }
 		if (noPush) { store.save(data); return { ...result, note: "stopped before push (--no-push)", body: path.join(runDir(t), "pr-body.md") }; }
+		if (!noPr && remote.provider === "forgejo" && exec("tea", ["--version"], { cwd: t.worktree }).code !== 0) { store.save(data); return { ok: false, error: "the tea CLI is not on PATH (needed for forgejo/gitea remotes): install tea and run 'tea login add' for this host; nothing was pushed" }; }
 		const push = exec("git", ["push", "origin", `${t.branch}:${t.branch}`], { cwd: t.worktree });
 		if (push.code !== 0) { store.save(data); return { ok: false, error: `push failed: ${push.out.trim().slice(0, 300)}` }; }
 		let url = null;

@@ -259,6 +259,47 @@ test("ship: unknown provider never calls bb.sh, gh or glab", () => {
 	s.engine.ship("t1");
 	assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh" || c[0] === "glab" || (c[0] === "git" && c[1] === "push")));
 });
+const riTop = (url) => { const top = fs.mkdtempSync(path.join(os.tmpdir(), "ri-")); git(top, "init", "-q"); git(top, "remote", "add", "origin", url); return top; };
+test("remoteInfo: forgejo via ssh (custom port), https and codeberg", () => {
+	const hosts = { FACTORY_HOSTS: "git.homelab=forgejo" };
+	const pick = ({ provider, owner, repo, host }) => ({ provider, owner, repo, host });
+	assert.deepEqual(pick(remoteInfo(riTop("git@git.homelab:me/repo.git"), hosts)), { provider: "forgejo", owner: "me", repo: "repo", host: "git.homelab" });
+	assert.deepEqual(pick(remoteInfo(riTop("ssh://git@git.homelab:2222/me/repo.git"), hosts)), { provider: "forgejo", owner: "me", repo: "repo", host: "git.homelab" });
+	assert.deepEqual(pick(remoteInfo(riTop("https://git.homelab/me/repo"), hosts)), { provider: "forgejo", owner: "me", repo: "repo", host: "git.homelab" });
+	assert.equal(remoteInfo(riTop("https://codeberg.org/me/repo.git"), {}).provider, "forgejo");
+});
+test("remoteInfo: override via FACTORY_HOSTS and git config; unknown host stays unknown; override wins over detection", () => {
+	assert.equal(remoteInfo(riTop("git@git.homelab:me/repo.git"), {}).provider, "unknown");
+	assert.equal(remoteInfo(riTop("git@git.homelab:me/repo.git"), { FACTORY_HOSTS: "other=forgejo, git.homelab=gitlab" }).provider, "gitlab");
+	assert.equal(remoteInfo(riTop("git@git.homelab:me/repo.git"), { FACTORY_HOSTS: "git.homelab=bogus" }).provider, "unknown");
+	const top = riTop("ssh://git@git.homelab:2222/me/repo.git"); git(top, "config", "factory.provider", "forgejo");
+	assert.equal(remoteInfo(top, {}).provider, "forgejo");
+	const gh = riTop("git@github.com:o/r.git"); assert.equal(remoteInfo(gh, { FACTORY_HOSTS: "github.com=forgejo" }).provider, "forgejo");
+});
+test("ship: forgejo remote uses tea pr create with exact args and a Draft: title; pushes only the lane refspec", () => {
+	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo";
+	try {
+		const { s, calls } = shipper("git@git.homelab:me/repo.git");
+		const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r));
+		assert.deepEqual(calls.find((c) => c[0] === "git" && c[1] === "push"), ["git", "push", "origin", "lane/t1:lane/t1"]);
+		const tea = calls.find((c) => c[0] === "tea" && c[1] === "pr");
+		const body = fs.readFileSync(path.join(s.engine.store.dir, "runs/t1/pr-body.md"), "utf8");
+		assert.deepEqual(tea, ["tea", "pr", "create", "--base", "main", "--head", "lane/t1", "--title", "Draft: Add thing [factory t1]", "--description", body]);
+		assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh" || c[0] === "glab"));
+	} finally { if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
+});
+test("ship: forgejo without tea on PATH errors naming tea and 'tea login add', and pushes nothing", () => {
+	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo";
+	try {
+		const calls = [];
+		const exec = (cmd, args) => { calls.push([cmd, ...args]); return cmd === "tea" ? { code: 127, out: "", stdout: "" } : { code: 0, out: "", stdout: "" }; };
+		const s = setup((c) => { if (c.role === "build") { commit(c.cwd, { "ok.txt": "1", "a.mjs": "1\n" }); return "done"; } return PASS; }, { exec });
+		git(s.top, "remote", "add", "origin", "git@git.homelab:me/repo.git");
+		s.engine.add(T()); s.run();
+		const r = s.engine.ship("t1"); assert.equal(r.ok, false); assert.match(r.error, /tea/); assert.match(r.error, /tea login add/);
+		assert.ok(!calls.some((c) => c[0] === "git" && c[1] === "push"));
+	} finally { if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
+});
 test("createReview: unknown or none provider returns null and never execs (no bb.sh fallthrough)", () => {
 	const calls = [];
 	const exec = (...a) => { calls.push(a); return { code: 0, out: "" }; };
