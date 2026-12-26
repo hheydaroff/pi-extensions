@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { exitCode, formatDoctor, runDoctor } from "../../factory/lib/doctor.mjs";
 
 // Fake exec: `missing` lists binaries absent from PATH / files absent; `remote` is origin's URL or null.
-function fake({ remote = "git@github.com:o/r.git", missing = [], ghAuth = 0, hooks = ".githooks" } = {}) {
+function fake({ remote = "git@github.com:o/r.git", missing = [], ghAuth = 0, hooks = ".githooks", ignored = true, unreadable = false } = {}) {
 	const calls = [];
 	const exec = (cmd, args) => {
 		calls.push([cmd, ...args]);
 		const r = (code, stdout = "") => ({ code, out: stdout, stdout });
 		const key = [cmd, ...args].join(" ");
 		if (cmd === "bash" && args[0] === "-c") return r(missing.includes(args[3]) ? 1 : 0);
+		if (key.startsWith("git check-ignore")) return r(ignored ? 0 : 1);
+		if (cmd === "test" && args[0] === "-r" && unreadable) return r(1);
 		if (cmd === "test") return r(missing.some((m) => args[1].endsWith(m)) ? 1 : 0);
 		if (key.startsWith("git config --get core.hooksPath")) return hooks ? r(0, hooks + "\n") : r(1);
 		if (key.startsWith("git remote get-url")) return remote ? r(0, remote + "\n") : r(2);
@@ -78,4 +85,37 @@ test("doctor: --json shape is {name,status,detail}", () => {
 		assert.ok(["ok", "warn", "fail"].includes(c.status));
 		assert.equal(typeof c.detail, "string");
 	}
+});
+
+test("doctor: verify.sh needs only to be readable (run as 'bash scripts/verify.sh')", () => {
+	const ok = runDoctor({ exec: fake().exec, top: "/repo", home: "/h" });
+	assert.match(byName(ok, "scripts/verify.sh").detail, /readable/);
+	const { exec, calls } = fake();
+	runDoctor({ exec, top: "/repo", home: "/h" });
+	assert.ok(!calls.some((c) => c[0] === "test" && c[1] === "-x"), "must not test the executable bit");
+	const bad = runDoctor({ exec: fake({ unreadable: true }).exec, top: "/repo", home: "/h" });
+	assert.equal(byName(bad, "scripts/verify.sh").status, "fail");
+});
+
+test("doctor: .factory not gitignored fails", () => {
+	const cs = runDoctor({ exec: fake({ ignored: false }).exec, top: "/repo", home: "/h" });
+	assert.equal(byName(cs, ".factory gitignored").status, "fail");
+	assert.equal(exitCode(cs), 1);
+});
+
+test("doctor: real CLI --json in a temp repo, and help lists doctor", () => {
+	const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../factory/factory.mjs");
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-"));
+	try {
+		spawnSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+		const r = spawnSync("node", [cli, "doctor", "--json"], { cwd: dir, encoding: "utf8", timeout: 30000 });
+		const cs = JSON.parse(r.stdout);
+		assert.ok(Array.isArray(cs) && cs.length > 5);
+		for (const c of cs) assert.deepEqual(Object.keys(c).sort(), ["detail", "name", "status"]);
+		assert.equal(byName(cs, "scripts/verify.sh").status, "fail");
+		assert.equal(byName(cs, "remote").status, "warn");
+		assert.equal(r.status, 1, "exit 1 because a check is fail");
+		const h = spawnSync("node", [cli, "help"], { cwd: dir, encoding: "utf8", timeout: 30000 });
+		assert.match(h.stdout, /^\s*doctor\b/m);
+	} finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

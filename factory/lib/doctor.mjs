@@ -30,8 +30,8 @@ export function runDoctor({ exec, top, env = {}, home = "" }) {
 
 	const verify = path.join(top, "scripts", "verify.sh");
 	if (run("test", ["-f", verify]).code !== 0) out.push(c("scripts/verify.sh", "fail", "missing"));
-	else if (run("test", ["-x", verify]).code !== 0) out.push(c("scripts/verify.sh", "fail", "not executable"));
-	else out.push(c("scripts/verify.sh", "ok", "present and executable"));
+	else if (run("test", ["-r", verify]).code !== 0) out.push(c("scripts/verify.sh", "fail", "not readable"));
+	else out.push(c("scripts/verify.sh", "ok", "present and readable"));
 
 	out.push(run("git", ["check-ignore", "-q", ".factory/x"]).code === 0
 		? c(".factory gitignored", "ok", ".factory/ is ignored")
