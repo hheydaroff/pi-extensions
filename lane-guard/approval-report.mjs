@@ -6,11 +6,14 @@
  *   approval-report allowlist                            reviewed network hosts and when each is due for review
  *   approval-report promote <host> --reason "..." [--review-days 90]
  *   approval-report demote <host>
+ *   approval-report push [--days 7]                      send a <= 1500 char digest (counts, rule names, hosts) to the phone via pi-matrix
+ *                                                        (socket PI_MATRIX_APPROVAL_SOCK; exit 3 no bridge, 4 no ack, 1 bridge error)
  *
  * Nothing is ever promoted automatically: the report only proposes. A herdr child refuses to run this.
  */
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
 
 const home = os.homedir();
@@ -87,7 +90,7 @@ export function buildReport({ records, allow, spendRecs = [], days = 30, now = D
 	// rule-auto tier
 	const auto = R.filter((r) => r.action === "approved_by_rule");
 	const autoKinds = new Map();
-	for (const r of auto) { const k = String(r.note ?? "?").split(":")[0]; autoKinds.set(k, (autoKinds.get(k) ?? 0) + 1); }
+	for (const r of auto) { const k = String(r.note ?? "?").split(":")[0]; if (!/^[\w-]{1,40}$/.test(k)) continue; autoKinds.set(k, (autoKinds.get(k) ?? 0) + 1); }
 	out.push("## Auto-approved by rule (no prompt)", autoKinds.size ? table(["kind", "count"], [...autoKinds].map(([k, v]) => [k, v])) : "none yet", "");
 
 	// network hosts: promote candidates
@@ -149,6 +152,40 @@ function readSpend(dir = SPEND) {
 	return out;
 }
 
+export const DIGEST_MAX = 1500;
+/** Cut to at most max chars on a line boundary. */
+export function shorten(text, max = DIGEST_MAX) {
+	if (text.length <= max) return text;
+	const mark = "…(truncated)";
+	const keep = [];
+	let len = mark.length;
+	for (const l of text.split("\n")) { if (len + l.length + 1 > max) break; keep.push(l); len += l.length + 1; }
+	return [...keep, mark].join("\n");
+}
+
+const NO_ACK = "approval-report: bridge did not acknowledge (older bridge?)";
+/** Write one digest line to the bridge socket and wait for its ack. Resolves to an exit code. */
+export function push(text, sock = process.env.PI_MATRIX_APPROVAL_SOCK || path.join(home, ".config", "pi-matrix", "approvals.sock"), ackMs = Number(process.env.PI_PUSH_ACK_MS) || 5000) {
+	return new Promise((resolve) => {
+		let done = false, buf = "", connected = false;
+		const c = net.createConnection(sock);
+		const end = (code, msg) => { if (done) return; done = true; clearTimeout(timer); c.destroy(); if (msg) console.error(msg); resolve(code); };
+		const timer = setTimeout(() => end(4, NO_ACK), ackMs);
+		c.on("connect", () => { connected = true; c.write(JSON.stringify({ type: "digest", text }) + "\n"); });
+		c.on("error", () => (connected ? end(4, NO_ACK) : end(3, "approval-report: bridge not running")));
+		c.on("close", () => end(4, NO_ACK));
+		c.on("data", (d) => {
+			buf += d;
+			const i = buf.indexOf("\n");
+			if (i < 0) return;
+			let m; try { m = JSON.parse(buf.slice(0, i)); } catch { m = null; }
+			if (m?.type === "ok") { console.log("digest sent"); end(0); }
+			else if (m?.type === "error") end(1, "approval-report: bridge reported an error");
+			else end(4, NO_ACK);
+		});
+	});
+}
+
 function flags(argv) {
 	const o = {}, rest = [];
 	for (let i = 0; i < argv.length; i++) {
@@ -157,10 +194,14 @@ function flags(argv) {
 	return { o, rest };
 }
 
-export function main(argv) {
+export async function main(argv) {
 	const [cmd, ...args] = argv;
 	const { o, rest } = flags(args);
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
+	if (cmd === "push") {
+		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), days: Number(o.days) || 7 });
+		return push(shorten(md));
+	}
 	if (cmd === "report") {
 		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), factoryRecords: readFactoryLedger(), days: Number(o.days) || 30 });
 		if (o.out) { fs.writeFileSync(o.out, md + "\n"); console.log(`wrote ${o.out}`); } else console.log(md);
@@ -187,8 +228,8 @@ export function main(argv) {
 		if (k.length === l.length) { console.error(`${host} is not on the allowlist`); return 1; }
 		saveAllow(k); console.log(`removed ${host}`); return 0;
 	}
-	console.error("usage: approval-report report [--days 30] [--out f] | allowlist | promote <host> --reason ... | demote <host>");
+	console.error("usage: approval-report report [--days 30] [--out f] | allowlist | promote <host> --reason ... | demote <host> | push [--days 7]");
 	return 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)) process.exit(main(process.argv.slice(2)));
+if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)) process.exit(await main(process.argv.slice(2)));

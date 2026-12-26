@@ -79,4 +79,40 @@ t("factory ledger: missing file no section; corrupt line skipped", () => {
   const r = cli("report"); assert.equal(r.status, 0); assert.match(r.stdout, /## Factory\n1 finished task/);
 });
 
+// push: temp unix socket server, never the real socket
+const { shorten } = await import(CLI);
+t("shorten cuts on a line boundary within 1500", () => {
+  const text = Array.from({ length: 200 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
+  const s = shorten(text);
+  assert.ok(s.length <= 1500);
+  const lines = s.split("\n"); assert.equal(lines.pop(), "…(truncated)");
+  assert.ok(lines.length > 10 && lines.every((l, i) => l === text.split("\n")[i]));
+  assert.equal(shorten("short"), "short");
+});
+t("push refused inside a child", () => assert.equal(spawnSync("node", [CLI, "push"], { env: { ...env, HERDR_SUBAGENT: "1", PI_MATRIX_APPROVAL_SOCK: path.join(tmp, "none.sock") }, encoding: "utf8" }).status, 2));
+
+const { spawn } = await import("node:child_process");
+const net = await import("node:net");
+const runPush = (sock) => new Promise((res) => {
+  const p = spawn("node", [CLI, "push", "--days", "7"], { env: { ...env, PI_MATRIX_APPROVAL_SOCK: sock, PI_PUSH_ACK_MS: "400" } });
+  let err = ""; p.stderr.on("data", (d) => (err += d)); p.on("close", (code) => res({ code, err }));
+});
+const serve = async (name, reply) => {
+  const sock = path.join(tmp, name), got = [];
+  const srv = net.createServer((c) => { let b = ""; c.on("data", (d) => { b += d; if (b.includes("\n")) { got.push(b.trim()); if (reply) c.write(reply + "\n"); } }); });
+  await new Promise((r) => srv.listen(sock, r));
+  return { sock, got, close: () => srv.close() };
+};
+let s = await serve("ok.sock", '{"type":"ok"}');
+let r = await runPush(s.sock); s.close();
+t("push ok exits 0 and sends one digest line", () => { assert.equal(r.code, 0); assert.equal(s.got.length, 1); const m = JSON.parse(s.got[0]); assert.equal(m.type, "digest"); assert.match(m.text, /Approval report — last 7 days/); assert.ok(m.text.length <= 1500); });
+s = await serve("err.sock", '{"type":"error"}');
+r = await runPush(s.sock); s.close();
+t("push error reply exits 1", () => assert.equal(r.code, 1));
+r = await runPush(path.join(tmp, "missing.sock"));
+t("push without socket exits 3", () => { assert.equal(r.code, 3); assert.match(r.err, /bridge not running/); });
+s = await serve("silent.sock", null);
+r = await runPush(s.sock); s.close();
+t("push without ack exits 4", () => { assert.equal(r.code, 4); assert.match(r.err, /bridge did not acknowledge \(older bridge\?\)/); });
+
 console.log(`report: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
