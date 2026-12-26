@@ -58,7 +58,7 @@ const saveAllow = (hosts) => {
 	fs.writeFileSync(ALLOW, JSON.stringify({ hosts }, null, 2) + "\n", { mode: 0o600 });
 };
 
-const urlHosts = (s) => [...new Set([...String(s ?? "").matchAll(/https?:\/\/([^/:?#\s"'\\]+)/gi)].map((m) => m[1].toLowerCase()))];
+const urlHosts = (s) => [...new Set([...String(s ?? "").matchAll(/https?:\/\/(?:[^/?#\s"'\\@]*@)?([^/:?#\s"'\\@]+)/gi)].map((m) => m[1].toLowerCase()))];
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "-");
 const median = (xs) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
@@ -90,7 +90,7 @@ export function buildReport({ records, allow, spendRecs = [], days = 30, now = D
 	// rule-auto tier
 	const auto = R.filter((r) => r.action === "approved_by_rule");
 	const autoKinds = new Map();
-	for (const r of auto) { const k = String(r.note ?? "?").split(":")[0]; if (!/^[\w-]{1,40}$/.test(k)) continue; autoKinds.set(k, (autoKinds.get(k) ?? 0) + 1); }
+	for (const r of auto) { const k = String(r.note ?? "?").split(":")[0]; autoKinds.set(k, (autoKinds.get(k) ?? 0) + 1); }
 	out.push("## Auto-approved by rule (no prompt)", autoKinds.size ? table(["kind", "count"], [...autoKinds].map(([k, v]) => [k, v])) : "none yet", "");
 
 	// network hosts: promote candidates
@@ -153,6 +153,41 @@ function readSpend(dir = SPEND) {
 }
 
 export const DIGEST_MAX = 1500;
+const SAFE_NAME = /^[\w .:-]{1,60}$/;
+const SAFE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const safe = (v) => (typeof v === "string" && SAFE_NAME.test(v) ? v : null);
+
+/** Pure: allowlisted digest for the phone. Only numbers, rule/category names and host names that pass a strict pattern; no free text. */
+export function buildDigest({ records, allow = [], days = 7, now = Date.now() }) {
+	const R = records.filter((r) => Date.parse(r.ts) >= now - days * DAY);
+	const owner = R.filter((r) => r.decided_by === "owner");
+	const yes = (r) => r.action === "approved_by_user";
+	const out = [`Approval digest, last ${days} days`, `${R.length} records, ${owner.length} owner decisions, ${R.filter((r) => r.child).length} from children`];
+	const rules = new Map();
+	for (const r of owner) {
+		const c = safe(r.category), n = safe(r.rule);
+		if (!c || !n) continue;
+		const k = `${c} | ${n}`, e = rules.get(k) ?? { yes: 0, no: 0 };
+		if (yes(r)) e.yes++; else e.no++;
+		rules.set(k, e);
+	}
+	if (rules.size) out.push("Asked:", ...[...rules].sort((a, b) => b[1].yes + b[1].no - (a[1].yes + a[1].no)).slice(0, 10).map(([k, e]) => `${k}: ${e.yes} yes, ${e.no} no`));
+	const hosts = new Map();
+	for (const r of owner.filter((x) => /curl|wget/i.test(x.rule ?? ""))) {
+		for (const h of urlHosts(r.input)) {
+			if (!SAFE_HOST.test(h)) continue;
+			const e = hosts.get(h) ?? { yes: 0, no: 0 };
+			if (yes(r)) e.yes++; else e.no++;
+			hosts.set(h, e);
+		}
+	}
+	const listed = new Set(allow.map((a) => String(a.host).toLowerCase()));
+	const cand = [...hosts].filter(([h, e]) => !listed.has(h) && e.no === 0 && e.yes >= PROMOTE_MIN_ASKS).map(([h]) => h);
+	if (cand.length) out.push(`Hosts to review for the allowlist: ${cand.slice(0, 5).join(", ")}`);
+	const ev = (a) => R.filter((r) => r.action === a).length;
+	out.push(`Breaker ${R.filter((r) => r.category === "breaker").length}x, spend stopped ${ev("spend_stopped")}x`);
+	return out.join("\n");
+}
 /** Cut to at most max chars on a line boundary. */
 export function shorten(text, max = DIGEST_MAX) {
 	if (text.length <= max) return text;
@@ -199,8 +234,7 @@ export async function main(argv) {
 	const { o, rest } = flags(args);
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
 	if (cmd === "push") {
-		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), days: Number(o.days) || 7 });
-		return push(shorten(md));
+		return push(shorten(buildDigest({ records: readLedger(), allow: loadAllow(), days: Number(o.days) || 7 })));
 	}
 	if (cmd === "report") {
 		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), factoryRecords: readFactoryLedger(), days: Number(o.days) || 30 });
