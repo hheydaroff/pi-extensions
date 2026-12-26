@@ -281,7 +281,7 @@ export async function main(argv) {
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
 	if (cmd === "push") {
 		const digest = shorten(buildDigest({ records: readLedger(), allow: loadAllow(), days: Number(o.days) || 7 }));
-		const via = o.via ?? process.env.PI_MATRIX_VIA;
+		const via = "via" in o ? (o.via ?? "") : process.env.PI_MATRIX_VIA;
 		return via !== undefined ? pushVia(digest, via) : push(digest);
 	}
 	if (cmd === "report") {
