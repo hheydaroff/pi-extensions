@@ -406,3 +406,60 @@ test("research: a note with unsourced figures is sent back with the exact proble
 test("store lock: second lock holder is refused while the first is alive", () => {
 	const st = openStore(mk("lock")); assert.equal(st.lock(), true); assert.equal(st.lock(), false); st.unlock(); assert.equal(st.lock(), true); st.unlock();
 });
+
+// ---- owner decisions ----
+function stuck(extra = {}) {
+	const seen = { tasks: [], builds: [] };
+	const s = setup((c) => {
+		if (c.role === "build") { seen.builds.push(c.prompt); if (seen.ok) commit(c.cwd, { "ok.txt": "1", [`f${seen.builds.length}.mjs`]: "1\n" }); return "x"; }
+		seen.tasks.push(fs.readFileSync(path.join(c.cwd, ".fr/TASK.md"), "utf8")); return PASS;
+	}, extra);
+	s.engine.add(T()); s.run(10);
+	assert.equal(s.get("t1").state, "needs_human");
+	return { s, seen };
+}
+test("owner notes persist across retries, a retry without a note keeps them, and rework briefs carry them", () => {
+	const { s, seen } = stuck();
+	assert.equal(s.get("t1").ownerNotes, undefined);
+	assert.ok(s.engine.retry("t1", "add the --json flag too").ok);
+	assert.deepEqual(s.get("t1").ownerNotes, ["add the --json flag too"]);
+	s.run(10);
+	assert.ok(s.engine.retry("t1", "keep the cache layer").ok);
+	assert.deepEqual(s.get("t1").ownerNotes, ["add the --json flag too", "keep the cache layer"]);
+	s.run(10);
+	assert.ok(s.engine.retry("t1").ok);
+	assert.equal(s.get("t1").ownerNotes.length, 2);
+	const last = seen.builds.at(-1);
+	assert.match(last, /--json flag[\s\S]*cache layer/); assert.match(last, /stay in force even if reviewers warn about scope/);
+});
+test("owner notes are capped at 4000 chars, newest kept", () => {
+	const { s } = stuck();
+	for (const n of ["a".repeat(3000), "b".repeat(3000), "c".repeat(10000)]) { s.engine.retry("t1", n); s.run(10); }
+	const t = s.get("t1");
+	assert.ok(t.ownerNotes.join("").length <= 4000); assert.ok(t.ownerNotes.at(-1).startsWith("c"));
+});
+test("reviewer TASK.md has an Owner decisions section only when notes exist", () => {
+	const seen = { tasks: [], ok: false };
+	const s = setup((c) => {
+		if (c.role === "build") { commit(c.cwd, { "ok.txt": "1", "thing.mjs": `${c.prompt.length}\n` }); return "done"; }
+		seen.tasks.push(fs.readFileSync(path.join(c.cwd, ".fr/TASK.md"), "utf8")); return PASS;
+	});
+	s.engine.add(T()); s.run();
+	assert.equal(s.get("t1").state, "ship_ready");
+	assert.ok(seen.tasks.length && seen.tasks.every((x) => !/Owner decisions/.test(x)));
+	seen.tasks.length = 0;
+	s.engine.retry("t1", "include the --json flag"); s.run();
+	assert.ok(seen.tasks.length && seen.tasks.every((x) => /Owner decisions \(accepted scope, do not flag as scope creep\)\n- include the --json flag/.test(x)));
+	assert.match(fs.readFileSync(path.join(PROMPTS, "review-wrapper.md"), "utf8"), /NOT scope creep[\s\S]*real bugs/i);
+});
+test("judge ignores scope-creep findings covered by an owner note but keeps real bugs", () => {
+	const f = (claim) => ({ severity: "block", file: "cli.mjs", line: 3, claim, evidence: "`const json = true`" });
+	const rv = (...fs_) => ({ code: { ok: true, verdict: "block", findings: fs_ } });
+	const corpus = ["const json = true"];
+	const notes = ["add the json output flag"];
+	const creep = f("scope creep: the json flag was not requested");
+	assert.equal(judge(base({ reviews: rv(creep), corpus, ownerNotes: notes })).action, "ship");
+	assert.equal(judge(base({ reviews: rv(creep), corpus })).action, "rework");
+	assert.equal(judge(base({ reviews: rv(f("the json flag crashes on empty input")), corpus, ownerNotes: notes })).action, "rework");
+	assert.equal(judge(base({ reviews: rv(f("scope creep: unrelated database migration added")), corpus, ownerNotes: notes })).action, "rework");
+});
