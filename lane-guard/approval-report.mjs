@@ -6,11 +6,14 @@
  *   approval-report allowlist                            reviewed network hosts and when each is due for review
  *   approval-report promote <host> --reason "..." [--review-days 90]
  *   approval-report demote <host>
+ *   approval-report push [--days 7]                      send a <= 1500 char digest (counts, rule names, hosts) to the phone via pi-matrix
+ *                                                        (socket PI_MATRIX_APPROVAL_SOCK; exit 3 no bridge, 4 no ack, 1 bridge error)
  *
  * Nothing is ever promoted automatically: the report only proposes. A herdr child refuses to run this.
  */
 import fs from "node:fs";
 import os from "node:os";
+import net from "node:net";
 import path from "node:path";
 
 const home = os.homedir();
@@ -55,7 +58,7 @@ const saveAllow = (hosts) => {
 	fs.writeFileSync(ALLOW, JSON.stringify({ hosts }, null, 2) + "\n", { mode: 0o600 });
 };
 
-const urlHosts = (s) => [...new Set([...String(s ?? "").matchAll(/https?:\/\/([^/:?#\s"'\\]+)/gi)].map((m) => m[1].toLowerCase()))];
+const urlHosts = (s) => [...new Set([...String(s ?? "").matchAll(/https?:\/\/(?:[^/?#\s"'\\@]*@)?([^/:?#\s"'\\@]+)/gi)].map((m) => m[1].toLowerCase()))];
 const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "-");
 const median = (xs) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
@@ -149,6 +152,75 @@ function readSpend(dir = SPEND) {
 	return out;
 }
 
+export const DIGEST_MAX = 1500;
+const SAFE_NAME = /^[\w .:-]{1,60}$/;
+const SAFE_HOST = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const safe = (v) => (typeof v === "string" && SAFE_NAME.test(v) ? v : null);
+
+/** Pure: allowlisted digest for the phone. Only numbers, rule/category names and host names that pass a strict pattern; no free text. */
+export function buildDigest({ records, allow = [], days = 7, now = Date.now() }) {
+	const R = records.filter((r) => Date.parse(r.ts) >= now - days * DAY);
+	const owner = R.filter((r) => r.decided_by === "owner");
+	const yes = (r) => r.action === "approved_by_user";
+	const out = [`Approval digest, last ${days} days`, `${R.length} records, ${owner.length} owner decisions, ${R.filter((r) => r.child).length} from children`];
+	const rules = new Map();
+	for (const r of owner) {
+		const c = safe(r.category), n = safe(r.rule);
+		if (!c || !n) continue;
+		const k = `${c} | ${n}`, e = rules.get(k) ?? { yes: 0, no: 0 };
+		if (yes(r)) e.yes++; else e.no++;
+		rules.set(k, e);
+	}
+	if (rules.size) out.push("Asked:", ...[...rules].sort((a, b) => b[1].yes + b[1].no - (a[1].yes + a[1].no)).slice(0, 10).map(([k, e]) => `${k}: ${e.yes} yes, ${e.no} no`));
+	const hosts = new Map();
+	for (const r of owner.filter((x) => /curl|wget/i.test(x.rule ?? ""))) {
+		for (const h of urlHosts(r.input)) {
+			if (!SAFE_HOST.test(h)) continue;
+			const e = hosts.get(h) ?? { yes: 0, no: 0 };
+			if (yes(r)) e.yes++; else e.no++;
+			hosts.set(h, e);
+		}
+	}
+	const listed = new Set(allow.map((a) => String(a.host).toLowerCase()));
+	const cand = [...hosts].filter(([h, e]) => !listed.has(h) && e.no === 0 && e.yes >= PROMOTE_MIN_ASKS).map(([h]) => h);
+	if (cand.length) out.push(`Hosts to review for the allowlist: ${cand.slice(0, 5).join(", ")}`);
+	const ev = (a) => R.filter((r) => r.action === a).length;
+	out.push(`Breaker ${R.filter((r) => r.category === "breaker").length}x, spend stopped ${ev("spend_stopped")}x`);
+	return out.join("\n");
+}
+/** Cut to at most max chars on a line boundary. */
+export function shorten(text, max = DIGEST_MAX) {
+	if (text.length <= max) return text;
+	const mark = "…(truncated)";
+	const keep = [];
+	let len = mark.length;
+	for (const l of text.split("\n")) { if (len + l.length + 1 > max) break; keep.push(l); len += l.length + 1; }
+	return [...keep, mark].join("\n");
+}
+
+const NO_ACK = "approval-report: bridge did not acknowledge (older bridge?)";
+/** Write one digest line to the bridge socket and wait for its ack. Resolves to an exit code. */
+export function push(text, sock = process.env.PI_MATRIX_APPROVAL_SOCK || path.join(home, ".config", "pi-matrix", "approvals.sock"), ackMs = Number(process.env.PI_PUSH_ACK_MS) || 5000) {
+	return new Promise((resolve) => {
+		let done = false, buf = "", connected = false;
+		const c = net.createConnection(sock);
+		const end = (code, msg) => { if (done) return; done = true; clearTimeout(timer); c.destroy(); if (msg) console.error(msg); resolve(code); };
+		const timer = setTimeout(() => end(4, NO_ACK), ackMs);
+		c.on("connect", () => { connected = true; c.write(JSON.stringify({ type: "digest", text }) + "\n"); });
+		c.on("error", () => (connected ? end(4, NO_ACK) : end(3, "approval-report: bridge not running")));
+		c.on("close", () => end(4, NO_ACK));
+		c.on("data", (d) => {
+			buf += d;
+			const i = buf.indexOf("\n");
+			if (i < 0) return;
+			let m; try { m = JSON.parse(buf.slice(0, i)); } catch { m = null; }
+			if (m?.type === "ok") { console.log("digest sent"); end(0); }
+			else if (m?.type === "error") end(1, "approval-report: bridge reported an error");
+			else end(4, NO_ACK);
+		});
+	});
+}
+
 function flags(argv) {
 	const o = {}, rest = [];
 	for (let i = 0; i < argv.length; i++) {
@@ -157,10 +229,13 @@ function flags(argv) {
 	return { o, rest };
 }
 
-export function main(argv) {
+export async function main(argv) {
 	const [cmd, ...args] = argv;
 	const { o, rest } = flags(args);
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
+	if (cmd === "push") {
+		return push(shorten(buildDigest({ records: readLedger(), allow: loadAllow(), days: Number(o.days) || 7 })));
+	}
 	if (cmd === "report") {
 		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), factoryRecords: readFactoryLedger(), days: Number(o.days) || 30 });
 		if (o.out) { fs.writeFileSync(o.out, md + "\n"); console.log(`wrote ${o.out}`); } else console.log(md);
@@ -187,8 +262,8 @@ export function main(argv) {
 		if (k.length === l.length) { console.error(`${host} is not on the allowlist`); return 1; }
 		saveAllow(k); console.log(`removed ${host}`); return 0;
 	}
-	console.error("usage: approval-report report [--days 30] [--out f] | allowlist | promote <host> --reason ... | demote <host>");
+	console.error("usage: approval-report report [--days 30] [--out f] | allowlist | promote <host> --reason ... | demote <host> | push [--days 7]");
 	return 1;
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)) process.exit(main(process.argv.slice(2)));
+if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)) process.exit(await main(process.argv.slice(2)));

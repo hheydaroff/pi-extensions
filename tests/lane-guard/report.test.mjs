@@ -79,4 +79,62 @@ t("factory ledger: missing file no section; corrupt line skipped", () => {
   const r = cli("report"); assert.equal(r.status, 0); assert.match(r.stdout, /## Factory\n1 finished task/);
 });
 
+// push: temp unix socket server, never the real socket
+const { shorten, buildDigest } = await import(CLI);
+const bad1 = [
+  rec({ input: "curl https://tok3n:pw@secret.example.com/x?a=1" }), rec({ input: "curl https://ghp_ABC@leak.example.org/" }),
+  rec({ input: "rm -rf /Users/hido/private/file.txt", cwd: "/Users/hido/proj-secret", rule: "outbound curl request" }),
+  rec({ rule: "/Users/hido/evil path/x", category: "bash.ask" }), rec({ rule: "cat $(whoami)", category: "bash.ask" }),
+  rec({ input: "curl https://web.example.com/", path: "/etc/passwd" }),
+];
+const dg = buildDigest({ records: [...bad1, ...records], allow, now });
+t("digest holds no command, cwd, path or userinfo", () => {
+  for (const w of ["tok3n", "pw@", "ghp_ABC", "rm -rf", "/Users/hido", "proj-secret", "private", "/etc/passwd", "whoami", "a=1", "http"]) assert.ok(!dg.includes(w), w);
+  assert.match(dg, /Approval digest, last 7 days/);
+});
+t("userinfo urls yield the host only in the report too", () => {
+  const m = buildReport({ records: bad1, allow: [], now });
+  assert.ok(!m.includes("tok3n") && !m.includes("ghp_ABC")); assert.match(m, /secret\.example\.com/);
+});
+t("digest drops the role label and unsafe auto notes", () => {
+  const d = buildDigest({ records: [rec({ decided_by: "lane-rule", action: "approved_by_rule", note: "/Users/x/y: z" })], now });
+  assert.ok(!d.includes("/Users"));
+  assert.ok(!dg.includes("unlabelled"));
+});
+t("digest lists promotion candidate host names only", () => assert.match(dg, /Hosts to review for the allowlist: raw\.githubusercontent\.com/));
+t("report keeps odd auto-approval kinds (filter is not applied to it)", () => assert.match(buildReport({ records: [rec({ decided_by: "lane-rule", action: "approved_by_rule", note: "weird kind: x" })], allow: [], now }), /weird kind/));
+t("shorten cuts on a line boundary within 1500", () => {
+  const text = Array.from({ length: 200 }, (_, i) => `line ${i} ${"x".repeat(20)}`).join("\n");
+  const s = shorten(text);
+  assert.ok(s.length <= 1500);
+  const lines = s.split("\n"); assert.equal(lines.pop(), "…(truncated)");
+  assert.ok(lines.length > 10 && lines.every((l, i) => l === text.split("\n")[i]));
+  assert.equal(shorten("short"), "short");
+});
+t("push refused inside a child", () => assert.equal(spawnSync("node", [CLI, "push"], { env: { ...env, HERDR_SUBAGENT: "1", PI_MATRIX_APPROVAL_SOCK: path.join(tmp, "none.sock") }, encoding: "utf8" }).status, 2));
+
+const { spawn } = await import("node:child_process");
+const net = await import("node:net");
+const runPush = (sock) => new Promise((res) => {
+  const p = spawn("node", [CLI, "push", "--days", "7"], { env: { ...env, PI_MATRIX_APPROVAL_SOCK: sock, PI_PUSH_ACK_MS: "400" } });
+  let err = ""; p.stderr.on("data", (d) => (err += d)); p.on("close", (code) => res({ code, err }));
+});
+const serve = async (name, reply) => {
+  const sock = path.join(tmp, name), got = [];
+  const srv = net.createServer((c) => { let b = ""; c.on("data", (d) => { b += d; if (b.includes("\n")) { got.push(b.trim()); if (reply) c.write(reply + "\n"); } }); });
+  await new Promise((r) => srv.listen(sock, r));
+  return { sock, got, close: () => srv.close() };
+};
+let s = await serve("ok.sock", '{"type":"ok"}');
+let r = await runPush(s.sock); s.close();
+t("push ok exits 0 and sends one digest line", () => { assert.equal(r.code, 0); assert.equal(s.got.length, 1); const m = JSON.parse(s.got[0]); assert.equal(m.type, "digest"); assert.match(m.text, /Approval digest, last 7 days/); assert.ok(m.text.length <= 1500); });
+s = await serve("err.sock", '{"type":"error"}');
+r = await runPush(s.sock); s.close();
+t("push error reply exits 1", () => assert.equal(r.code, 1));
+r = await runPush(path.join(tmp, "missing.sock"));
+t("push without socket exits 3", () => { assert.equal(r.code, 3); assert.match(r.err, /bridge not running/); });
+s = await serve("silent.sock", null);
+r = await runPush(s.sock); s.close();
+t("push without ack exits 4", () => { assert.equal(r.code, 4); assert.match(r.err, /bridge did not acknowledge \(older bridge\?\)/); });
+
 console.log(`report: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
