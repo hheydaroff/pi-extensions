@@ -44,15 +44,38 @@ export function removeWorktree(top, wt, branch, { deleteBranch = false } = {}) {
 	git(top, "worktree", "remove", "--force", wt);
 	if (deleteBranch) git(top, "branch", "-D", branch);
 }
-export function remoteInfo(top) {
+export const PROVIDERS = ["github", "gitlab", "bitbucket", "forgejo"];
+/** host and path of an scp-like (git@host:o/r.git) or URL (scheme://[user@]host[:port]/o/r) remote; null if neither. */
+function splitRemote(url) {
+	let m = url.match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/:\s]+)(?::\d+)?\/(.+?)\/?$/i);
+	if (!m) m = url.match(/^(?:[^@/\s]+@)?([^/:\s]+):(?!\/)(.+?)\/?$/);
+	if (!m) return null;
+	const p = m[2].replace(/\.git$/, "").split("/").filter(Boolean);
+	if (p.length < 2) return null;
+	return { host: m[1].toLowerCase(), repo: p.pop(), owner: p.join("/") };
+}
+/** Provider override for a host: FACTORY_HOSTS ("host=provider,host2=provider") first, then the repo's git config factory.provider. Invalid names are ignored. */
+function providerOverride(top, host, env) {
+	for (const e of String(env.FACTORY_HOSTS || "").split(",")) {
+		const [h, p] = e.split("=").map((s) => s.trim().toLowerCase());
+		if (h === host && PROVIDERS.includes(p)) return p;
+	}
+	const c = git(top, "config", "--get", "factory.provider").stdout.trim().toLowerCase();
+	return PROVIDERS.includes(c) ? c : null;
+}
+export function remoteInfo(top, env = process.env) {
 	const u = git(top, "remote", "get-url", "origin");
 	if (u.code !== 0) return { provider: "none" };
 	const url = u.stdout.trim();
+	const s = splitRemote(url);
+	const forced = s && providerOverride(top, s.host, env);
+	if (forced) return { provider: forced, owner: s.owner, repo: s.repo, host: s.host, url };
 	let m = url.match(/github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
 	if (m) return { provider: "github", owner: m[1], repo: m[2], url };
 	m = url.match(/bitbucket\.org[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
 	if (m) return { provider: "bitbucket", owner: m[1], repo: m[2], url };
 	m = url.match(/^(?:[a-z+]+:\/\/(?:[^@/]+@)?|[^@/\s]+@)gitlab\.[^/:\s]+(?::\d+)?[:/](.+?)\/([^/]+?)(?:\.git)?\/?$/);
 	if (m) return { provider: "gitlab", owner: m[1], repo: m[2], url };
+	if (s && (s.host === "codeberg.org")) return { provider: "forgejo", owner: s.owner, repo: s.repo, host: s.host, url };
 	return { provider: "unknown", url };
 }
