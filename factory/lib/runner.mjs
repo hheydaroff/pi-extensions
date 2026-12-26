@@ -1,9 +1,10 @@
 // Agent runners. The engine only talks to this interface: spawn / poll / stop / cost.
 //   poll(name) -> { state: 'working'|'done'|'blocked'|'failed'|'missing', reply? }
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { sh } from "./git.mjs";
 
 export function herdrRunner(bin = "herdr-subagent") {
@@ -54,11 +55,13 @@ const shq = (s) => `'${String(s ?? "").replace(/'/g, `'\\''`)}'`;
 const SAFE_NAME = /^[A-Za-z0-9][\w.-]*$/;
 
 /** Generic runner: starts a user command template as a detached process. Files per agent in stateDir: <name>.out/.err/.pid/.exit/.prompt. */
-export function commandRunner({ command, stateDir } = {}) {
+export function commandRunner({ command, stateDir, storeKey } = {}) {
 	if (!command || typeof command !== "string") throw new Error("runner 'command' needs a command template (env FACTORY_RUNNER_COMMAND or profile runner.command)");
-	const dir = stateDir || process["env"].FACTORY_RUNNER_DIR || path.join(os.homedir(), ".local", "state", "factory-runner");
+	const dir = stateDir || path.join(process["env"].FACTORY_RUNNER_DIR || path.join(os.homedir(), ".local", "state", "factory-runner"), storeKey || "shared");
 	const f = (n, ext) => path.join(dir, `${n}.${ext}`);
-	const readPid = (n) => { try { const p = Number(fs.readFileSync(f(n, "pid"), "utf8").trim()); return Number.isInteger(p) && p > 1 ? p : null; } catch { return null; } };
+	// pid file: "<pid> <start token>"; the token is the process start time, so a recycled pid is never mistaken for our agent.
+	const startOf = (pid) => { const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000 }); return r.status === 0 ? r.stdout.trim().replace(/\s+/g, " ") : ""; };
+	const readPid = (n) => { try { const [a, ...rest] = fs.readFileSync(f(n, "pid"), "utf8").trim().split(" "); const p = Number(a); return Number.isInteger(p) && p > 1 ? { pid: p, start: rest.join(" ") } : null; } catch { return null; } };
 	const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
 	const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
 	return {
@@ -68,25 +71,27 @@ export function commandRunner({ command, stateDir } = {}) {
 		spawn({ name, role, cwd, tools, prompt }) {
 			if (!SAFE_NAME.test(name)) return { ok: false, error: `bad agent name: ${name}` };
 			try {
-				fs.mkdirSync(dir, { recursive: true });
+				fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+				fs.chmodSync(dir, 0o700);
 				for (const e of ["out", "err", "pid", "exit", "prompt"]) fs.rmSync(f(name, e), { force: true });
-				fs.writeFileSync(f(name, "prompt"), prompt ?? "");
+				fs.writeFileSync(f(name, "prompt"), prompt ?? "", { mode: 0o600 });
 				const cmd = command.replace(/\{(name|cwd|role|tools)\}/g, (_, k) => shq({ name, cwd, role, tools }[k]));
-				const script = `( ${cmd} ) < ${shq(f(name, "prompt"))} 2> ${shq(f(name, "err"))}; echo $? > ${shq(f(name, "exit") + ".tmp")}; mv ${shq(f(name, "exit") + ".tmp")} ${shq(f(name, "exit"))}`;
-				const out = fs.openSync(f(name, "out"), "w");
+				const script = `( ${cmd} ) < ${shq(f(name, "prompt"))} 2>> ${shq(f(name, "err"))}; echo $? > ${shq(f(name, "exit") + ".tmp")}; mv ${shq(f(name, "exit") + ".tmp")} ${shq(f(name, "exit"))}`;
+				const out = fs.openSync(f(name, "out"), "w", 0o600);
+				fs.closeSync(fs.openSync(f(name, "err"), "w", 0o600));
 				const child = spawn("sh", ["-c", script], { cwd, detached: true, stdio: ["ignore", out, "ignore"] });
 				fs.closeSync(out);
 				child.on("error", () => {});
 				if (!child.pid) return { ok: false, error: "could not start process" };
-				fs.writeFileSync(f(name, "pid"), String(child.pid));
+				fs.writeFileSync(f(name, "pid"), `${child.pid} ${startOf(child.pid)}`, { mode: 0o600 });
 				child.unref();
 				return { ok: true, pane: `pid:${child.pid}` };
 			} catch (e) { return { ok: false, error: String(e.message).slice(0, 400) }; }
 		},
 		poll(name) {
 			if (!SAFE_NAME.test(name)) return { state: "missing" };
-			const pid = readPid(name);
-			if (pid && alive(pid)) return { state: "working" };
+			const rec = readPid(name), pid = rec?.pid;
+			if (pid && alive(pid) && (!rec.start || startOf(pid) === rec.start)) return { state: "working" };
 			const ex = read(f(name, "exit"));
 			if (ex !== null) {
 				if (ex.trim() === "0") return { state: "done", reply: (read(f(name, "out")) || "").trim() };
@@ -96,9 +101,9 @@ export function commandRunner({ command, stateDir } = {}) {
 			return { state: "missing" };
 		},
 		stop(name) {
-			const pid = SAFE_NAME.test(name) ? readPid(name) : null;
-			if (!pid) return;
-			try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+			const rec = SAFE_NAME.test(name) ? readPid(name) : null;
+			if (!rec || !alive(rec.pid) || !rec.start || startOf(rec.pid) !== rec.start) return;
+			try { process.kill(-rec.pid, "SIGKILL"); } catch { /* already gone */ }
 		},
 		cost() { return null; },
 	};
@@ -114,9 +119,9 @@ export function createRunner(name, opts = {}) {
 }
 
 /** Pick the runner: env FACTORY_RUNNER, else profile `runner` ("name" or {name, command}), else herdr. */
-export function selectRunner(profiles = {}, env = process["env"]) {
+export function selectRunner(profiles = {}, env = process["env"], storeDir = "") {
 	const p = Object.values(profiles).map((x) => x.runner).find(Boolean);
 	const cfg = typeof p === "string" ? { name: p } : p || {};
 	const name = env.FACTORY_RUNNER || cfg.name || "herdr";
-	return { name, runner: createRunner(name, { command: env.FACTORY_RUNNER_COMMAND || cfg.command }) };
+	return { name, runner: createRunner(name, { command: env.FACTORY_RUNNER_COMMAND || cfg.command, storeKey: storeDir ? createHash("sha1").update(path.resolve(storeDir)).digest("hex").slice(0, 10) : undefined }) };
 }

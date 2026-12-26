@@ -42,7 +42,7 @@ export function context(o) {
 	const key = crypto.createHash("sha1").update(storeDir).digest("hex").slice(0, 8);
 	const ledger = ENV.FACTORY_LEDGER || path.join(HOME, ".pi", "agent", "factory-ledger.jsonl");
 	const profiles = loadProfiles();
-	const { name: runnerName, runner } = selectRunner(profiles);
+	const { name: runnerName, runner } = selectRunner(profiles, ENV, storeDir);
 	const engine = createEngine({ store, runner, profiles, top: top || cwd, promptsDir: path.join(HERE, "prompts"), workRoot: path.join("/tmp", "factory", key), ledger });
 	return { top, store, engine, profiles, runner, runnerName, ledger };
 }
@@ -144,7 +144,7 @@ function plan(c, o) {
 		}
 		if (s.state === "blocked") { console.error(`planner is waiting for your answer: inspect it with: ${c.runner.hint(name)}`); return 3; }
 		if (s.state !== "working") { console.error(`✖ planner ${s.state}: ${s.reply || ""}`); return 1; }
-		if (Date.now() - t0 > 540000) { console.error("planner still running after 9 min; rerun later; inspect with: ${c.runner.hint(name)}"); return 124; }
+		if (Date.now() - t0 > 540000) { console.error(`planner still running after 9 min; rerun later; inspect with: ${c.runner.hint(name)}`); return 124; }
 		sleep(10000);
 	}
 }

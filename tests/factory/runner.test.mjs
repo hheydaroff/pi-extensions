@@ -117,3 +117,53 @@ test("doctor: only the runner's binaries fail; tmo/resource-lock and missing gua
 	assert.ok(c.some((x) => x.status === "warn" && x.detail === "no approval or spend guard for this runner"));
 	assert.equal(st(c, "herdr-subagent"), undefined);
 });
+
+test("command runner: state dir 0700, prompt/out/err 0600", async () => {
+	const { dir, runner } = setup();
+	runner.spawn(call(dir, "p1", "ok\nsecret"));
+	await until(() => runner.poll("p1").state === "done");
+	const mode = (p) => fs.statSync(p).mode & 0o777;
+	assert.equal(mode(runner.dir), 0o700);
+	for (const e of ["prompt", "out", "err", "pid"]) assert.equal(mode(path.join(runner.dir, `p1.${e}`)), 0o600, e);
+});
+
+test("command runner: state dir is scoped per store path", () => {
+	const env = { FACTORY_RUNNER_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "rd-")) };
+	const prof = { code: { runner: { name: "command", command: "true" } } };
+	const a = selectRunner(prof, env, "/x/a/.factory").runner.dir, b = selectRunner(prof, env, "/x/b/.factory").runner.dir;
+	assert.notEqual(a, b);
+	assert.equal(a, selectRunner(prof, env, "/x/a/.factory").runner.dir);
+});
+
+test("command runner: stop does nothing when the recorded start token does not match (recycled pid)", async () => {
+	const { runner } = setup();
+	const victim = (await import("node:child_process")).spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+	victim.unref();
+	try {
+		fs.mkdirSync(runner.dir, { recursive: true });
+		fs.writeFileSync(path.join(runner.dir, "v1.pid"), `${victim.pid} Thu Jan  1 00:00:00 1970`);
+		runner.stop("v1");
+		await sleep(200);
+		assert.ok(alive(victim.pid), "unrelated process must survive stop");
+		assert.equal(runner.poll("v1").state, "failed", "mismatched token is not 'working'");
+	} finally { try { process.kill(-victim.pid, "SIGKILL"); } catch { /* gone */ } }
+});
+
+test("cost null shows n/a in status and report, never 0 or summed", async () => {
+	const { execFileSync } = await import("node:child_process");
+	const store = fs.mkdtempSync(path.join(os.tmpdir(), "fs-"));
+	const task = (id, extra) => ({ id, title: id, profile: "code", state: "ready", round: 0, cost: 0, ...extra });
+	fs.writeFileSync(path.join(store, "tasks.json"), JSON.stringify({ version: 1, tasks: [task("unknown-cost", {}), task("known-cost", { cost: 1.5, costKnown: true })] }));
+	const ledger = path.join(store, "ledger.jsonl");
+	const row = (cost) => JSON.stringify({ ts: new Date().toISOString(), type: "task", outcome: "done", cost });
+	fs.writeFileSync(ledger, [row(null), row(null)].join("\n") + "\n");
+	const env = { ...process.env, FACTORY_DIR: store, FACTORY_LEDGER: ledger };
+	const cli = path.join(path.dirname(new URL(import.meta.url).pathname), "../../factory/factory.mjs");
+	const status = execFileSync("node", [cli, "status"], { env, encoding: "utf8", cwd: store });
+	assert.match(status, /unknown-cost.*n\/a/);
+	assert.doesNotMatch(status.split("\n").find((l) => l.includes("unknown-cost")), /\$0/);
+	assert.match(status, /known-cost.*\$1\.50/);
+	const rep = execFileSync("node", [cli, "report"], { env, encoding: "utf8", cwd: store });
+	assert.match(rep, /median cost: n\/a/);
+	assert.doesNotMatch(rep, /\$0\.00/);
+});
