@@ -137,4 +137,68 @@ s = await serve("silent.sock", null);
 r = await runPush(s.sock); s.close();
 t("push without ack exits 4", () => { assert.equal(r.code, 4); assert.match(r.err, /bridge did not acknowledge \(older bridge\?\)/); });
 
+// push --via: fake ssh first on PATH, never the real ssh
+const bin = path.join(tmp, "bin"); fs.mkdirSync(bin);
+const argvLog = path.join(tmp, "ssh-argv.json"), pidFile = path.join(tmp, "ssh.pid");
+fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env node
+const fs = require("fs");
+fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+let b = ""; process.stdin.on("data", (d) => { b += d; if (b.includes("\\n")) { fs.writeFileSync(${JSON.stringify(argvLog + ".in")}, b); if (process.env.FAKE_REPLY) process.stdout.write(process.env.FAKE_REPLY + "\\n"); if (process.env.FAKE_EXIT) process.exit(Number(process.env.FAKE_EXIT)); } });
+if (process.env.FAKE_EXIT_NOW) process.exit(Number(process.env.FAKE_EXIT_NOW));
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+const runVia = (args, extra = {}) => new Promise((res) => {
+	fs.rmSync(argvLog, { force: true }); fs.rmSync(argvLog + ".in", { force: true });
+	const e = { ...env, PATH: bin + path.delimiter + process.env.PATH, PI_MATRIX_APPROVAL_SOCK: "/nonexistent/approvals.sock", PI_PUSH_ACK_MS: "1500", ...extra };
+	const p = spawn("node", [CLI, "push", ...args], { env: e });
+	let out = "", err = ""; p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (err += d));
+	p.on("close", (code) => res({ code, out, err }));
+});
+const argvOf = () => JSON.parse(fs.readFileSync(argvLog, "utf8"));
+const OK = '{"type":"ok"}';
+r = await runVia(["--via", "rhomelab"], { FAKE_REPLY: OK });
+t("via ok: exit 0, message, argv exact, digest line on stdin", () => {
+	assert.equal(r.code, 0); assert.match(r.out, /^digest sent via rhomelab$/m);
+	const a = argvOf(); assert.equal(a.length, 4); assert.deepEqual(a.slice(0, 3), ["-o", "ConnectTimeout=15", "rhomelab"]);
+	assert.match(a[3], /\$HOME\/\.config\/pi-matrix\/approvals\.sock/); assert.match(a[3], /socat/); assert.match(a[3], /nc -U/); assert.match(a[3], /no socat or nc/);
+	assert.ok(!a.includes("BatchMode=yes") && !a.join(" ").includes("BatchMode"));
+	const m = JSON.parse(fs.readFileSync(argvLog + ".in", "utf8")); assert.equal(m.type, "digest");
+	assert.match(m.text, /Approval digest, last 7 days/); assert.ok(!m.text.includes("rhomelab")); assert.ok(m.text.length <= 1500);
+});
+const viaIn = fs.readFileSync(argvLog + ".in", "utf8");
+s = await serve("cmp.sock", OK);
+await runPush(s.sock); s.close();
+t("via text equals the local digest text", () => assert.equal(JSON.parse(viaIn).text, JSON.parse(s.got[0]).text));
+t("local push without bridge still exits 3", () => assert.equal(spawnSync("node", [CLI, "push"], { env: { ...env, PI_MATRIX_APPROVAL_SOCK: "/nonexistent/approvals.sock" }, encoding: "utf8" }).status, 3));
+r = await runVia(["--via", "rhomelab"], { FAKE_REPLY: '{"type":"error"}' });
+t("via error ack exits 1", () => assert.equal(r.code, 1));
+r = await runVia(["--via", "rhomelab"], { FAKE_EXIT_NOW: "255" });
+t("via ssh 255 exits 3", () => { assert.equal(r.code, 3); assert.match(r.err, /ssh to rhomelab failed/); });
+r = await runVia(["--via", "rhomelab"], { FAKE_EXIT_NOW: "127" });
+t("via exit 127 exits 3 naming socat/nc", () => { assert.equal(r.code, 3); assert.match(r.err, /socat or nc/); });
+r = await runVia(["--via", "rhomelab"], { FAKE_EXIT: "0" });
+t("via no ack exits 4", () => assert.equal(r.code, 4));
+r = await runVia(["--via", "rhomelab"], { FAKE_REPLY: "garbage" });
+t("via invalid ack exits 4", () => assert.equal(r.code, 4));
+r = await runVia(["--via", "rhomelab"], { PI_PUSH_ACK_MS: "300" });
+t("via timeout exits 4 and kills the child", () => {
+	assert.equal(r.code, 4);
+	const pid = Number(fs.readFileSync(pidFile, "utf8"));
+	assert.throws(() => process.kill(pid, 0), /ESRCH/);
+});
+for (const [label, h] of [["leading dash", "-oProxyCommand=x"], ["space", "a b"], ["semicolon", "a;b"], ["empty", ""]]) {
+	r = await runVia(["--via", h], { FAKE_REPLY: OK });
+	t(`via rejects ${label}`, () => { assert.equal(r.code, 1); assert.match(r.err, /invalid --via host/); assert.ok(!fs.existsSync(argvLog)); });
+}
+r = await runVia([], { PI_MATRIX_VIA: "envhost", FAKE_REPLY: OK });
+t("PI_MATRIX_VIA is used without --via", () => { assert.equal(r.code, 0); assert.equal(argvOf()[2], "envhost"); });
+r = await runVia(["--via", "rhomelab"], { PI_MATRIX_REMOTE_SOCK: "/run/pi/a.sock", FAKE_REPLY: OK });
+t("PI_MATRIX_REMOTE_SOCK overrides the remote socket", () => { assert.equal(r.code, 0); assert.match(argvOf()[3], /S="\/run\/pi\/a\.sock"/); });
+r = await runVia(["--via", "rhomelab"], { PI_MATRIX_REMOTE_SOCK: "/x; rm -rf ~", FAKE_REPLY: OK });
+t("invalid PI_MATRIX_REMOTE_SOCK exits 1", () => { assert.equal(r.code, 1); assert.ok(!fs.existsSync(argvLog)); });
+s = await serve("ok2.sock", OK);
+r = await runPush(s.sock); s.close();
+t("local push still works with fake ssh present", () => assert.equal(r.code, 0));
+
 console.log(`report: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);

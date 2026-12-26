@@ -8,12 +8,16 @@
  *   approval-report demote <host>
  *   approval-report push [--days 7]                      send a <= 1500 char digest (counts, rule names, hosts) to the phone via pi-matrix
  *                                                        (socket PI_MATRIX_APPROVAL_SOCK; exit 3 no bridge, 4 no ack, 1 bridge error)
+ *   approval-report push --via rhomelab                 same digest, relayed over ssh to the remote bridge socket (socat or nc -U there;
+ *                                                        host from env PI_MATRIX_VIA; remote socket PI_MATRIX_REMOTE_SOCK; ack wait 90 s).
+ *                                                        ssh stays interactive: one YubiKey touch per push. Exit 3 ssh/socat failure.
  *
  * Nothing is ever promoted automatically: the report only proposes. A herdr child refuses to run this.
  */
 import fs from "node:fs";
 import os from "node:os";
 import net from "node:net";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 const home = os.homedir();
@@ -221,6 +225,48 @@ export function push(text, sock = process.env.PI_MATRIX_APPROVAL_SOCK || path.jo
 	});
 }
 
+const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const REMOTE_SOCK_RE = /^[A-Za-z0-9_.\/~-]+$/;
+/** Fixed remote command: relay stdin/stdout to the bridge socket. Only the validated socket path is interpolated. */
+export function remoteCommand(sockEnv = process.env.PI_MATRIX_REMOTE_SOCK) {
+	let s = "$HOME/.config/pi-matrix/approvals.sock";
+	if (sockEnv) {
+		if (!REMOTE_SOCK_RE.test(sockEnv)) return null;
+		s = sockEnv.startsWith("~/") ? "$HOME/" + sockEnv.slice(2) : sockEnv;
+	}
+	return `S="${s}"; if command -v socat >/dev/null 2>&1; then exec socat - UNIX-CONNECT:"$S"; elif command -v nc >/dev/null 2>&1; then exec nc -U "$S"; else echo 'no socat or nc' >&2; exit 127; fi`;
+}
+
+/** Relay one digest line through ssh to a remote bridge socket. ssh stays interactive (YubiKey PIN/touch): no BatchMode, stderr is inherited, never captured. */
+export function pushVia(text, host, ackMs = Number(process.env.PI_PUSH_ACK_MS) || 90_000) {
+	return new Promise((resolve) => {
+		if (!HOST_RE.test(host || "")) { console.error("approval-report: invalid --via host (letters, digits, . _ - only, not starting with -)"); return resolve(1); }
+		const remote = remoteCommand();
+		if (!remote) { console.error("approval-report: invalid PI_MATRIX_REMOTE_SOCK"); return resolve(1); }
+		let done = false, buf = "";
+		const c = spawn("ssh", ["-o", "ConnectTimeout=15", host, remote], { stdio: ["pipe", "pipe", "inherit"] });
+		const end = (code, msg) => { if (done) return; done = true; clearTimeout(timer); try { c.kill(); } catch { /* gone */ } if (msg) console.error(msg); resolve(code); };
+		const timer = setTimeout(() => end(4, NO_ACK), ackMs);
+		c.on("error", () => end(3, `approval-report: ssh to ${host} failed`));
+		c.stdin.on("error", () => { /* ssh died; close handler reports */ });
+		c.stdin.write(JSON.stringify({ type: "digest", text }) + "\n");
+		c.on("close", (code) => {
+			if (code === 127) end(3, "approval-report: remote has no socat or nc");
+			else if (code === 255) end(3, `approval-report: ssh to ${host} failed`);
+			else end(4, NO_ACK);
+		});
+		c.stdout.on("data", (d) => {
+			buf += d;
+			const i = buf.indexOf("\n");
+			if (i < 0) return;
+			let m; try { m = JSON.parse(buf.slice(0, i)); } catch { m = null; }
+			if (m?.type === "ok") { console.log(`digest sent via ${host}`); end(0); }
+			else if (m?.type === "error") end(1, "approval-report: bridge reported an error");
+			else end(4, NO_ACK);
+		});
+	});
+}
+
 function flags(argv) {
 	const o = {}, rest = [];
 	for (let i = 0; i < argv.length; i++) {
@@ -234,7 +280,9 @@ export async function main(argv) {
 	const { o, rest } = flags(args);
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
 	if (cmd === "push") {
-		return push(shorten(buildDigest({ records: readLedger(), allow: loadAllow(), days: Number(o.days) || 7 })));
+		const digest = shorten(buildDigest({ records: readLedger(), allow: loadAllow(), days: Number(o.days) || 7 }));
+		const via = o.via ?? process.env.PI_MATRIX_VIA;
+		return via !== undefined ? pushVia(digest, via) : push(digest);
 	}
 	if (cmd === "report") {
 		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), factoryRecords: readFactoryLedger(), days: Number(o.days) || 30 });
