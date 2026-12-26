@@ -5,6 +5,8 @@
 # Run with: bash tests/remote-approval/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
+# tests must never write to the real approval ledger
+export PI_APPROVAL_LEDGER="$(mktemp -t ledger.XXXXXX)"
 
 rm -rf node_modules sec-ext.cjs
 cp -R stubs node_modules

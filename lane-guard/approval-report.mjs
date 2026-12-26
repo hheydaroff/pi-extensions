@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+/**
+ * approval-report — weekly retro over the approval ledger, plus the owner's promote/demote commands.
+ *
+ *   approval-report report [--days 30] [--out file.md]   what was asked, what you decided, what to promote or demote
+ *   approval-report allowlist                            reviewed network hosts and when each is due for review
+ *   approval-report promote <host> --reason "..." [--review-days 90]
+ *   approval-report demote <host>
+ *
+ * Nothing is ever promoted automatically: the report only proposes. A herdr child refuses to run this.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const home = os.homedir();
+const LEDGER = process.env.PI_APPROVAL_LEDGER || path.join(home, ".pi", "agent", "approval-ledger.jsonl");
+const ALLOW = process.env.PI_NETWORK_ALLOWLIST || path.join(home, ".pi", "agent", "network-allowlist.json");
+const SPEND = process.env.PI_SPEND_DIR || path.join(home, ".local", "state", "herdr-subagent", "spend");
+const DAY = 86400_000;
+const PROMOTE_MIN_ASKS = 5;
+
+export function readLedger(file = LEDGER) {
+	try {
+		return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+	} catch { return []; }
+}
+export const loadAllow = (file = ALLOW) => { try { return JSON.parse(fs.readFileSync(file, "utf8")).hosts ?? []; } catch { return []; } };
+const saveAllow = (hosts) => {
+	fs.mkdirSync(path.dirname(ALLOW), { recursive: true });
+	fs.writeFileSync(ALLOW, JSON.stringify({ hosts }, null, 2) + "\n", { mode: 0o600 });
+};
+
+const urlHosts = (s) => [...new Set([...String(s ?? "").matchAll(/https?:\/\/([^/:?#\s"'\\]+)/gi)].map((m) => m[1].toLowerCase()))];
+const pct = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "-");
+const median = (xs) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
+
+/** Pure: ledger records + allowlist + spend files -> markdown. */
+export function buildReport({ records, allow, spendRecs = [], days = 30, now = Date.now() }) {
+	const since = now - days * DAY;
+	const R = records.filter((r) => Date.parse(r.ts) >= since);
+	const owner = R.filter((r) => r.decided_by === "owner");
+	const approved = (r) => r.action === "approved_by_user";
+	const out = [`# Approval report — last ${days} days`, "", `${R.length} ledger records, ${owner.length} owner decisions, ${R.filter((r) => r.child).length} from herdr children.`, ""];
+
+	// by who decided
+	const by = new Map();
+	for (const r of R) by.set(r.decided_by ?? "?", (by.get(r.decided_by ?? "?") ?? 0) + 1);
+	out.push("## Who decided", table(["decided_by", "count"], [...by].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, v])), "");
+
+	// per rule: owner yes/no
+	const rules = new Map();
+	for (const r of owner) {
+		const k = `${r.category} | ${r.rule}`;
+		const e = rules.get(k) ?? { yes: 0, no: 0, exp: 0 };
+		if (approved(r)) e.yes++; else if (r.action === "expired") e.exp++; else e.no++;
+		rules.set(k, e);
+	}
+	out.push("## What you were asked", table(["rule", "yes", "no", "expired", "yes-rate"],
+		[...rules].sort((a, b) => b[1].yes + b[1].no - (a[1].yes + a[1].no)).slice(0, 20).map(([k, e]) => [k, e.yes, e.no, e.exp, pct(e.yes, e.yes + e.no + e.exp)])), "");
+
+	// rule-auto tier
+	const auto = R.filter((r) => r.action === "approved_by_rule");
+	const autoKinds = new Map();
+	for (const r of auto) { const k = String(r.note ?? "?").split(":")[0]; autoKinds.set(k, (autoKinds.get(k) ?? 0) + 1); }
+	out.push("## Auto-approved by rule (no prompt)", autoKinds.size ? table(["kind", "count"], [...autoKinds].map(([k, v]) => [k, v])) : "none yet", "");
+
+	// network hosts: promote candidates
+	const hosts = new Map();
+	for (const r of owner.filter((x) => /curl|wget/i.test(x.rule ?? ""))) {
+		for (const h of urlHosts(r.input)) {
+			const e = hosts.get(h) ?? { yes: 0, no: 0 };
+			if (approved(r)) e.yes++; else e.no++;
+			hosts.set(h, e);
+		}
+	}
+	const listed = new Set(allow.map((a) => a.host.toLowerCase()));
+	const cand = [...hosts].filter(([h, e]) => !listed.has(h) && e.no === 0 && e.yes >= PROMOTE_MIN_ASKS).sort((a, b) => b[1].yes - a[1].yes);
+	out.push("## Network hosts", table(["host", "yes", "no", "on allowlist"], [...hosts].sort((a, b) => b[1].yes + b[1].no - (a[1].yes + a[1].no)).slice(0, 15).map(([h, e]) => [h, e.yes, e.no, listed.has(h) ? "yes" : ""])), "");
+	out.push("### Promotion candidates", cand.length
+		? cand.map(([h, e]) => `- \`${h}\`: asked ${e.yes + e.no}x, you said yes ${e.yes}x, never no. \`approval-report promote ${h} --reason "..."\``).join("\n")
+		: `none (a host needs >= ${PROMOTE_MIN_ASKS} asks and no denial in the window)`, "");
+
+	// allowlist upkeep + demotion hints
+	const soon = allow.filter((a) => Date.parse(a.review) < now + 14 * DAY);
+	const denied = allow.filter((a) => owner.some((r) => !approved(r) && urlHosts(r.input).includes(a.host.toLowerCase())));
+	out.push("### Allowlist upkeep",
+		soon.length ? soon.map((a) => `- \`${a.host}\` review ${Date.parse(a.review) < now ? "OVERDUE (ignored, asks again)" : "due " + a.review.slice(0, 10)}: \`promote\` again to renew or \`demote\``).join("\n") : "no review due within 14 days",
+		denied.length ? "\nDemotion hints (you denied a request to a listed host):\n" + denied.map((a) => `- \`${a.host}\``).join("\n") : "", "");
+
+	// judge
+	const j = R.filter((r) => r.decided_by === "judge");
+	const jAllow = j.filter((r) => r.action === "approved_by_ai").length;
+	const jEsc = j.filter((r) => r.action === "escalated_to_user").length;
+	const jDown = j.filter((r) => r.action === "judge_unavailable").length;
+	out.push("## Judge", `approved ${jAllow}, escalated ${jEsc}, unavailable ${jDown}. It was last gated at 56.6% recall (target 95%); do not widen it before the replay gate passes.`, "");
+
+	// children, breaker, spend
+	const children = new Set(R.filter((r) => r.child).map((r) => r.pane));
+	const ev = (a) => R.filter((r) => r.action === a).length;
+	out.push("## Children and spend",
+		`${children.size} children seen. Circuit breaker fired ${R.filter((r) => r.category === "breaker").length}x. Spend warnings ${ev("spend_warning")}, extended ${ev("spend_extended")}, stopped ${ev("spend_stopped")}.`, "");
+	const kids = spendRecs.filter((s) => s.child && s.cost > 0);
+	if (kids.length) {
+		const costs = kids.map((k) => k.cost), med = median(costs);
+		out.push(table(["children measured", "median", "p90", "max", "suggested role cap (3x median)"],
+			[[kids.length, `$${med.toFixed(2)}`, `$${[...costs].sort((a, b) => a - b)[Math.floor(costs.length * 0.9)].toFixed(2)}`, `$${Math.max(...costs).toFixed(2)}`, `$${(med * 3).toFixed(2)}`]]), "",
+			"Spend files have no role label yet, so this is one population. Split by role once the ledger carries one.", "");
+	} else out.push("no child spend recorded yet", "");
+	return out.join("\n");
+}
+
+function readSpend(dir = SPEND) {
+	const out = [];
+	try {
+		for (const g of fs.readdirSync(dir)) for (const f of fs.readdirSync(path.join(dir, g)))
+			if (f.endsWith(".json") && !f.startsWith("_")) { try { out.push(JSON.parse(fs.readFileSync(path.join(dir, g, f), "utf8"))); } catch { /* skip */ } }
+	} catch { /* no spend dir yet */ }
+	return out;
+}
+
+function flags(argv) {
+	const o = {}, rest = [];
+	for (let i = 0; i < argv.length; i++) {
+		if (argv[i].startsWith("--")) o[argv[i].slice(2)] = argv[++i]; else rest.push(argv[i]);
+	}
+	return { o, rest };
+}
+
+export function main(argv) {
+	const [cmd, ...args] = argv;
+	const { o, rest } = flags(args);
+	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
+	if (cmd === "report") {
+		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), days: Number(o.days) || 30 });
+		if (o.out) { fs.writeFileSync(o.out, md + "\n"); console.log(`wrote ${o.out}`); } else console.log(md);
+		return 0;
+	}
+	if (cmd === "allowlist") {
+		const l = loadAllow();
+		console.log(l.length ? table(["host", "reason", "added", "review"], l.map((a) => [a.host, a.reason, String(a.added).slice(0, 10), String(a.review).slice(0, 10)])) : "allowlist is empty");
+		return 0;
+	}
+	if (cmd === "promote") {
+		const host = (rest[0] ?? "").toLowerCase();
+		if (!/^[a-z0-9.-]+\.[a-z]{2,}$|^localhost$/.test(host)) { console.error("usage: promote <host> --reason \"...\" [--review-days 90]"); return 1; }
+		if (!o.reason) { console.error("--reason is required: an allow rule without a reason cannot be reviewed later"); return 1; }
+		const days = Number(o["review-days"]) || 90, now = new Date();
+		const l = loadAllow().filter((a) => a.host.toLowerCase() !== host);
+		l.push({ host, reason: o.reason, added: now.toISOString(), review: new Date(now.getTime() + days * DAY).toISOString() });
+		saveAllow(l);
+		console.log(`allowed ${host} until review on ${l.at(-1).review.slice(0, 10)}`);
+		return 0;
+	}
+	if (cmd === "demote") {
+		const host = (rest[0] ?? "").toLowerCase(), l = loadAllow(), k = l.filter((a) => a.host.toLowerCase() !== host);
+		if (k.length === l.length) { console.error(`${host} is not on the allowlist`); return 1; }
+		saveAllow(k); console.log(`removed ${host}`); return 0;
+	}
+	console.error("usage: approval-report report [--days 30] [--out f] | allowlist | promote <host> --reason ... | demote <host>");
+	return 1;
+}
+
+if (import.meta.url === `file://${process.argv[1]}` || (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname)) process.exit(main(process.argv.slice(2)));

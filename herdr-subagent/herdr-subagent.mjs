@@ -23,6 +23,9 @@ const TRUST_FILE = process.env.HERDR_SUBAGENT_TRUST_FILE || join(homedir(), ".pi
  *    our prompt's Enter would pick it and start a global npm install inside the child.
  */
 export const CHILD_ENV_VARS = [`${CHILD_ENV}=1`, "PI_SKIP_VERSION_CHECK=1"];
+/** Env for a child pane: the base marker plus the spend group (the parent session), so caps sum per parent session. */
+export const childEnvVars = (env = process.env) =>
+	[...CHILD_ENV_VARS, ...(env.PI_SESSION_ID || env.HERDR_PANE_ID ? [`HERDR_SUBAGENT_GROUP=${env.PI_SESSION_ID || env.HERDR_PANE_ID}`] : [])];
 
 /**
  * pi asks "trust this folder?" when a cwd has project-local .pi resources and no saved decision;
@@ -248,7 +251,7 @@ async function withLayoutLock(fn) {
  * Called under the layout lock.
  */
 function allocatePane({ tabLabel, here, direction, cwd }) {
-	const env = CHILD_ENV_VARS.flatMap((kv) => ["--env", kv]);
+	const env = childEnvVars().flatMap((kv) => ["--env", kv]);
 	if (here) {
 		const r = herdr(["pane", "split", "--current", "--direction", direction ?? "right", "--cwd", cwd, ...env, "--no-focus"]);
 		return { pane: r.pane.pane_id, tab: null, createdTab: false };
@@ -336,7 +339,7 @@ async function spawnCmd(argv, io) {
 			die(msg);
 		};
 		// A recycled shell was not created with the child marker; set it so nesting stays blocked.
-		if (slot.reused) herdr(["pane", "run", pane, `export ${CHILD_ENV_VARS.join(" ")}; clear`]);
+		if (slot.reused) herdr(["pane", "run", pane, `export ${childEnvVars().join(" ")}; clear`]);
 
 		// A fresh pane's shell may not be at its prompt yet; retry.
 		let started;

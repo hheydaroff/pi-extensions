@@ -1,0 +1,12 @@
+{
+  "bash": {
+    "prohibit": [],
+    "ask": [
+      { "pattern": "\\brm\\s+-[a-zA-Z]*[rR]", "description": "recursive delete" },
+      { "pattern": "git\\s+push", "description": "Ask before git push" },
+      { "pattern": "\\bcurl\\b", "description": "outbound curl request" }
+    ]
+  },
+  "paths": { "zeroAccess": [], "readOnly": [], "noDelete": [], "askOnWrite": [] },
+  "boundary": { "enabled": false }
+}

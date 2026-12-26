@@ -58,6 +58,8 @@ import * as path from "node:path";
 import * as os from "node:os";
 import * as net from "node:net";
 import * as crypto from "node:crypto";
+import { autoDecision, laneContext, identity } from "./lane-guard/lane";
+import * as spend from "./lane-guard/spend";
 import { classifyAwsCli, classifyAwsMcp, SECRET_GUIDANCE, ASK_DENIED_GUIDANCE, type AwsDecision } from "./aws-guard/classify";
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -134,7 +136,7 @@ interface AuditEntry {
 	input: string;
 	rule: string;
 	category: string;
-	action: "blocked" | "blocked_by_user" | "approved_by_user" | "expired" | "approved_by_ai" | "escalated_to_user" | "judge_unavailable";
+	action: "blocked" | "blocked_by_user" | "approved_by_user" | "expired" | "approved_by_ai" | "escalated_to_user" | "judge_unavailable" | "approved_by_rule";
 	// Present only when the judge was consulted. Without these you cannot tell why a
 	// request was blocked, cannot diagnose a false positive after the fact, and the
 	// replay eval cannot learn from live disagreements. A dead judge (Bedrock down,
@@ -143,6 +145,8 @@ interface AuditEntry {
 	aiConfidence?: string;
 	// Which side answered an approval prompt: the terminal dialog or the Matrix phone leg.
 	via?: Via;
+	// Why a rule (not a human or the judge) decided: lane-rm, lane-push, net-allowlist.
+	note?: string;
 }
 
 // Protection strength ranking for hierarchy
@@ -634,20 +638,25 @@ export default function (pi: ExtensionAPI) {
 	// read across sessions and children. Log-only: it never changes a verdict and never throws.
 	const DECIDED_BY: Record<AuditEntry["action"], string> = {
 		blocked: "rule", blocked_by_user: "owner", approved_by_user: "owner", expired: "timeout",
-		approved_by_ai: "judge", escalated_to_user: "judge", judge_unavailable: "judge",
+		approved_by_ai: "judge", escalated_to_user: "judge", judge_unavailable: "judge", approved_by_rule: "lane-rule",
 	};
-	function ledger(entry: AuditEntry) {
+	function ledgerWrite(rec: Record<string, unknown>) {
 		try {
 			const file = process.env.PI_APPROVAL_LEDGER || path.join(os.homedir(), ".pi", "agent", "approval-ledger.jsonl");
+			const id = identity();
+			fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...rec, cwd: process.cwd(), child: id.child, pane: id.pane, group: id.group }) + "\n", { mode: 0o600 });
+		} catch { /* the ledger must never break a security decision */ }
+	}
+	function ledger(entry: AuditEntry) {
+		try {
 			const rec = {
-				ts: new Date().toISOString(), tool: entry.tool, category: entry.category, rule: entry.rule,
+				tool: entry.tool, category: entry.category, rule: entry.rule,
 				action: entry.action, decided_by: DECIDED_BY[entry.action], via: entry.via,
-				aiReason: entry.aiReason, aiConfidence: entry.aiConfidence,
+				aiReason: entry.aiReason, aiConfidence: entry.aiConfidence, note: entry.note,
 				sha: crypto.createHash("sha256").update(entry.input).digest("hex").slice(0, 16),
-				input: entry.input.slice(0, 300), cwd: process.cwd(),
-				child: !!process.env.HERDR_SUBAGENT, pane: process.env.HERDR_PANE_ID,
+				input: entry.input.slice(0, 300),
 			};
-			fs.appendFileSync(file, JSON.stringify(rec) + "\n", { mode: 0o600 });
+			ledgerWrite(rec);
 		} catch { /* the ledger must never break a security decision */ }
 	}
 
@@ -823,7 +832,10 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 	async function confirmBlocked(ctx: any, p: Prompt): Promise<Answer> {
 		// PI_APPROVAL_TIMEOUT_MS lengthens (never shortens) approval fuses; set by pi-matrix so phone replies have time. TUI keeps the defaults.
 		const minTimeout = Number(process.env.PI_APPROVAL_TIMEOUT_MS) || 0;
-		const timeoutMs = p.timeoutMs !== undefined && minTimeout > 0 ? Math.max(p.timeoutMs, minTimeout) : p.timeoutMs;
+		let timeoutMs = p.timeoutMs !== undefined && minTimeout > 0 ? Math.max(p.timeoutMs, minTimeout) : p.timeoutMs;
+		// A herdr child waits for the owner instead of auto-denying after 60 s: it sits in `blocked` (herdr toast +
+		// phone) and the tool call stays held, i.e. fail closed. PI_CHILD_APPROVAL_FUSE_MS restores a fuse for unattended runs.
+		if (process.env.HERDR_SUBAGENT) timeoutMs = Number(process.env.PI_CHILD_APPROVAL_FUSE_MS) || undefined;
 
 		let aiNote = ""; // shown above the command when the judge objected or was unavailable
 		if (p.ai) {
@@ -903,7 +915,25 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 		announceDenial?: boolean; // also show a status line and emit security:blocked on "no" / timeout
 		grant?: () => void;       // what a human "yes" allows for the rest of the session
 	}
+	// Circuit breaker (children): 3 denials in a row or 10 in total pause the child until the owner says go on.
+	const breaker = { consecutive: 0, total: 0 };
 	async function askUser(ctx: any, a: AskSpec): Promise<{ allowed: boolean; res: ConfirmResult }> {
+		if (process.env.HERDR_SUBAGENT && (breaker.consecutive >= 3 || breaker.total >= 10)) {
+			const b = await confirmBlocked(ctx, {
+				label: "Approval needed: child keeps getting denied",
+				title: "⏸ Child paused: repeated denials",
+				body: `This child was denied ${breaker.consecutive} times in a row (${breaker.total} in total). Let it continue?\n\nNext request: ${a.rule}\n${a.input.slice(0, 300)}`,
+				timeoutMs: undefined,
+			});
+			ledgerWrite({ action: "breaker", decided_by: "owner", rule: "circuit-breaker", category: "breaker", tool: a.tool, result: b.res, consecutive: breaker.consecutive, total: breaker.total });
+			if (!APPROVED.includes(b.res)) return { allowed: false, res: b.res };
+			breaker.consecutive = 0; breaker.total = 0;
+		}
+		const out = await askUserInner(ctx, a);
+		if (out.allowed) breaker.consecutive = 0; else { breaker.consecutive++; breaker.total++; }
+		return out;
+	}
+	async function askUserInner(ctx: any, a: AskSpec): Promise<{ allowed: boolean; res: ConfirmResult }> {
 		const { res, via } = await confirmBlocked(ctx, { label: a.label, title: a.title, body: a.body, timeoutMs: a.timeoutMs, terminalOnly: a.terminalOnly, ai: a.ai });
 		if (!APPROVED.includes(res)) {
 			if (a.announceDenial) ctx.ui.setStatus("security", `⚠️ ${res === "expired" ? "Timed out" : "Denied"}: ${a.rule}`);
@@ -1025,7 +1055,61 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 
 	// ── Tool Call Interceptor ─────────────────────────────────────────────────
 
+	// ── Spend caps ($ per child, $ per session) ───────────────────────────────
+	// Every process records its own cost; a cap is reached on the child's own total or the group's sum. At 100% the
+	// next tool call is held, the owner is asked (herdr + phone), and a "no" stops the work with a handoff request.
+	// A child can neither raise a cap nor read/write the state: PROTECTED_STATE inputs are blocked for children.
+	let ownCost = 0;
+	let spendStopped = false;
+	const spendWarned = new Set<string>();
+	pi.on("message_end", async (event) => {
+		try {
+			const c = Number((event as any).message?.usage?.cost?.total ?? 0);
+			if (c > 0) { ownCost += c; const id = identity(); spend.record(id.group, id.pane, id.child, ownCost); }
+		} catch { /* accounting must never break a turn */ }
+	});
+	const money = (n: number) => `$${n.toFixed(2)}`;
+	async function spendGate(event: any, ctx: any): Promise<{ block: true; reason: string } | undefined> {
+		const id = identity();
+		if (spendStopped) {
+			const p = String((event.input as any)?.path ?? (event.input as any)?.file_path ?? "");
+			if ((event.toolName === "write" || event.toolName === "edit") && /(^|\/)HANDOFF[^/]*\.md$/.test(p)) return undefined;
+			return { block: true, reason: "🛑 Spend cap reached and the owner declined to extend it. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn." };
+		}
+		const st = spend.check(id.group, id.pane, id.child);
+		if (st.kind === "ok") return undefined;
+		if (st.kind === "warn") {
+			const key = `${st.scope}`;
+			if (!spendWarned.has(key)) {
+				spendWarned.add(key);
+				try { ctx.ui.notify(`💸 ${st.scope} spend ${money(st.spent)} of ${money(st.cap)} (80%)`, "warning"); } catch { /* headless */ }
+				ledgerWrite({ action: "spend_warning", decided_by: "rule", rule: `${st.scope}-cap`, category: "spend", spent: st.spent, cap: st.cap });
+			}
+			return undefined;
+		}
+		const cfg = spend.loadCfg();
+		if (!ctx.hasUI) { spendStopped = true; return { block: true, reason: `🛑 ${st.scope} spend cap reached (${money(st.spent)} of ${money(st.cap)}), no UI to ask. Write HANDOFF-<name>.md and stop.` }; }
+		const over = st.extensions >= cfg.maxExtensions ? `\nThis is extension ${st.extensions + 1}; the usual limit is ${cfg.maxExtensions}.` : "";
+		const add = st.scope === "session" ? cfg.extendSession : cfg.extendChild;
+		const r = await confirmBlocked(ctx, {
+			label: `Approval needed: ${st.scope} spend cap reached`,
+			title: "💸 Spend cap reached",
+			body: `${id.child ? `Child ${id.pane}` : "This session"}: ${money(st.spent)} spent, ${st.scope} cap ${money(st.cap)}.${over}\n\nYes = extend by ${money(add)}.  No = stop and write a handoff.`,
+			timeoutMs: undefined,
+		});
+		const yes = APPROVED.includes(r.res);
+		ledgerWrite({ action: yes ? "spend_extended" : "spend_stopped", decided_by: "owner", via: r.via, rule: `${st.scope}-cap`, category: "spend", spent: st.spent, cap: st.cap, extendedBy: yes ? add : 0 });
+		if (yes) { spend.extend(id.group, id.pane, st.scope); return undefined; }
+		spendStopped = true;
+		return { block: true, reason: `🛑 ${st.scope} spend cap reached (${money(st.spent)} of ${money(st.cap)}) and the owner declined to extend it. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn.` };
+	}
+
 	pi.on("tool_call", async (event, ctx) => {
+		if (process.env.HERDR_SUBAGENT && spend.PROTECTED_STATE.test(JSON.stringify(event.input ?? {}))) {
+			ledgerWrite({ action: "blocked", decided_by: "rule", rule: "protected-state", category: "spend", tool: event.toolName });
+			return { block: true, reason: "🛑 Spend caps, the approval ledger and the network allowlist belong to the owner. A child cannot read or change them." };
+		}
+		{ const g = await spendGate(event, ctx); if (g) return g; }
 
 		// ── SECURITY_MANAGE — intercept rule removals with mandatory terminal confirmation ──
 		if (event.toolName === "security_manage") {
@@ -1183,6 +1267,16 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 			// bash.ask — confirm before running
 			for (const rule of compiled.bash.ask) {
 				if (ruleApplies(cmd, rule)) {
+					// Lane tier: a child's own worktree / own branch, or a reviewed read-only host. Only when EVERY ask rule that
+					// fired is one the decision may stand in for, and never for critical payloads. Anything else asks as before.
+					if (!isCritical(cmd)) {
+						const matched = compiled.bash.ask.filter((r) => ruleApplies(cmd, r)).map((r) => r.description);
+						const auto = autoDecision(cmd, ctx.cwd, laneContext(ctx.cwd), matched);
+						if (auto) {
+							log({ tool: toolName, input: cmd, rule: rule.description, category: "bash.ask", action: "approved_by_rule", note: `${auto.kind}: ${auto.why}` });
+							return undefined;
+						}
+					}
 					// Check session grants for this rule's pattern
 					if (sessionGrants.has(rule.pattern)) {
 						return undefined;

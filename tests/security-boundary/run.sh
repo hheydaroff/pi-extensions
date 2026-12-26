@@ -10,6 +10,8 @@
 # not a path, or fails to prompt for something that is.
 set -euo pipefail
 cd "$(dirname "$0")"
+# never talk to the owner's real phone bridge from a test
+export PI_MATRIX_APPROVAL_SOCK=/nonexistent/approvals.sock
 
 rm -rf node_modules sec-ext.cjs
 cp -R stubs node_modules
@@ -25,12 +27,17 @@ npx --no-install esbuild ../../security.ts \
 export PI_APPROVAL_LEDGER="$(mktemp -t ledger.XXXXXX)"
 perl -e 'alarm 120; exec @ARGV' node harness.cjs
 
+# herdr child behaviour: lane tier, no-fuse prompts, circuit breaker, spend caps, protected state
+npx --no-install esbuild ../../lane-guard/spend.ts --format=cjs --bundle --platform=node --outfile=spend.cjs --log-level=error
+perl -e 'alarm 120; exec @ARGV' node child.cjs
+rm -f spend.cjs
+
 # ledger: log-only, one valid JSON line per decision, no verdict change
 n=$(wc -l < "$PI_APPROVAL_LEDGER" | tr -d ' ')
 [[ "$n" -gt 0 ]] || { echo "LEDGER EMPTY"; exit 1; }
 node -e '
 const L=require("fs").readFileSync(process.env.PI_APPROVAL_LEDGER,"utf8").trim().split("\n").map(JSON.parse);
-for(const r of L){for(const k of ["ts","tool","category","rule","action","decided_by","sha","cwd"]) if(r[k]===undefined){console.error("missing "+k,r);process.exit(1)}}
+for(const r of L){for(const k of ["ts","category","rule","action","decided_by","cwd"]) if(r[k]===undefined){console.error("missing "+k,r);process.exit(1)}}
 console.log("ledger ok: "+L.length+" records, decided_by="+[...new Set(L.map(r=>r.decided_by))].join(","));
 '
 rm -f "$PI_APPROVAL_LEDGER"
