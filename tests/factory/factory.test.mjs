@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { checkNote } from "../../factory/lib/cite.mjs";
 import { createEngine } from "../../factory/lib/engine.mjs";
-import { git } from "../../factory/lib/git.mjs";
+import { git, remoteInfo } from "../../factory/lib/git.mjs";
 import { judge, parseReview, supported } from "../../factory/lib/judge.mjs";
 import { fakeRunner } from "../../factory/lib/runner.mjs";
 import { openStore, SIZES } from "../../factory/lib/store.mjs";
@@ -231,6 +231,32 @@ test("ship: bitbucket remote goes through bb.sh create --draft", () => {
 	const { s, calls } = shipper("git@bitbucket.org:ws/slug.git");
 	s.engine.ship("t1");
 	const bb = calls.find((c) => c[1]?.endsWith("bb.sh")); assert.ok(bb); assert.deepEqual(bb.slice(2, 5), ["create", "ws", "slug"]); assert.ok(bb.includes("--draft"));
+});
+test("remoteInfo: gitlab URL shapes incl. subgroups; github/bitbucket unchanged", () => {
+	const info = (url) => { const top = fs.mkdtempSync(path.join(os.tmpdir(), "ri-")); git(top, "init", "-q"); git(top, "remote", "add", "origin", url); return remoteInfo(top); };
+	const pick = ({ provider, owner, repo }) => ({ provider, owner, repo });
+	assert.deepEqual(pick(info("git@gitlab.com:grp/sub/repo.git")), { provider: "gitlab", owner: "grp/sub", repo: "repo" });
+	assert.deepEqual(pick(info("https://gitlab.com/grp/repo.git")), { provider: "gitlab", owner: "grp", repo: "repo" });
+	assert.deepEqual(pick(info("https://gitlab.example.com/grp/repo")), { provider: "gitlab", owner: "grp", repo: "repo" });
+	assert.deepEqual(pick(info("git@github.com:o/r.git")), { provider: "github", owner: "o", repo: "r" });
+	assert.deepEqual(pick(info("git@bitbucket.org:ws/slug.git")), { provider: "bitbucket", owner: "ws", repo: "slug" });
+	assert.equal(info("https://example.com/grp/repo.git").provider, "unknown");
+});
+test("ship: gitlab remote uses glab mr create with exact flags and pushes only the lane refspec", () => {
+	const { s, calls } = shipper("git@gitlab.com:grp/sub/repo.git");
+	const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r));
+	const push = calls.find((c) => c[0] === "git" && c[1] === "push");
+	assert.deepEqual(push, ["git", "push", "origin", "lane/t1:lane/t1"]);
+	const glab = calls.find((c) => c[0] === "glab");
+	const body = path.join(s.engine.store.dir, "runs/t1/pr-body.md");
+	assert.deepEqual(glab.slice(1, 3), ["mr", "create"]);
+	assert.deepEqual(glab.slice(3), ["--draft", "--target-branch", "main", "--source-branch", "lane/t1", "--title", "Add thing [factory t1]", "--description-file", body, "--yes"]);
+	assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh"));
+});
+test("ship: unknown provider never calls bb.sh, gh or glab", () => {
+	const { s, calls } = shipper("git@git.example.org:o/r.git");
+	s.engine.ship("t1");
+	assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh" || c[0] === "glab" || (c[0] === "git" && c[1] === "push")));
 });
 test("ship: refuses unless ship_ready, refuses protected branch, refuses unknown ids", () => {
 	const { s } = shipper("git@github.com:o/r.git");

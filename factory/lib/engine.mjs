@@ -304,9 +304,11 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		if (!noPr) {
 			const title = `${t.title} [factory ${t.id}]`;
 			const bodyFile = path.join(runDir(t), "pr-body.md");
-			const r = remote.provider === "github"
-				? exec("gh", ["pr", "create", "--draft", "--base", p.baseBranch, "--head", t.branch, "--title", title, "--body-file", bodyFile], { cwd: t.worktree })
-				: exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", t.branch, "--dest", p.baseBranch, "--draft"], { cwd: t.worktree });
+			let r;
+			if (remote.provider === "github") r = exec("gh", ["pr", "create", "--draft", "--base", p.baseBranch, "--head", t.branch, "--title", title, "--body-file", bodyFile], { cwd: t.worktree });
+			else if (remote.provider === "gitlab") r = exec("glab", ["mr", "create", "--draft", "--target-branch", p.baseBranch, "--source-branch", t.branch, "--title", title, "--description-file", bodyFile, "--yes"], { cwd: t.worktree });
+			else if (remote.provider === "bitbucket") r = exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", t.branch, "--dest", p.baseBranch, "--draft"], { cwd: t.worktree });
+			else { store.save(data); return { ok: false, error: `pushed ${t.branch}, but no PR support for provider ${remote.provider}` }; }
 			if (r.code !== 0) { store.save(data); return { ok: false, error: `pushed ${t.branch}, but PR creation failed: ${r.out.trim().slice(0, 300)}` }; }
 			url = (r.out.match(/https?:\/\/\S+/) || [null])[0];
 		}

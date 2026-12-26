@@ -52,5 +52,7 @@ export function remoteInfo(top) {
 	if (m) return { provider: "github", owner: m[1], repo: m[2], url };
 	m = url.match(/bitbucket\.org[:/]([^/]+)\/([^/]+?)(?:\.git)?$/);
 	if (m) return { provider: "bitbucket", owner: m[1], repo: m[2], url };
+	m = url.match(/^(?:[a-z+]+:\/\/(?:[^@/]+@)?|[^@/\s]+@)gitlab\.[^/:\s]+(?::\d+)?[:/](.+?)\/([^/]+?)(?:\.git)?\/?$/);
+	if (m) return { provider: "gitlab", owner: m[1], repo: m[2], url };
 	return { provider: "unknown", url };
 }
