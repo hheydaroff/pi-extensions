@@ -1,6 +1,7 @@
 // factory doctor: preflight checks. Pure logic with an injectable exec(cmd, args, {cwd}) -> {code, stdout}.
 // Never reads secret files or env values; env is only tested for presence and only names are printed.
 import path from "node:path";
+import { createRunner } from "./runner.mjs";
 
 const c = (name, status, detail) => ({ name, status, detail });
 const BASES = ["main", "master", "develop", "trunk"];
@@ -11,7 +12,7 @@ export function parseRemote(url) {
 	return "other";
 }
 
-export function runDoctor({ exec, top, env = {}, home = "" }) {
+export function runDoctor({ exec, top, env = {}, home = "", name = "herdr", runner = createRunner("herdr") }) {
 	const run = (cmd, args) => exec(cmd, args, { cwd: top });
 	const onPath = (bin) => run("bash", ["-c", 'command -v "$1" >/dev/null 2>&1', "_", bin]).code === 0;
 	const out = [];
@@ -24,9 +25,11 @@ export function runDoctor({ exec, top, env = {}, home = "" }) {
 		out.push(base ? c("git repo", "ok", `base branch ${base}`) : c("git repo", "fail", `no base branch (${BASES.join("/")})`));
 	}
 
-	for (const bin of ["herdr-subagent", "tmo", "resource-lock"]) {
-		out.push(onPath(bin) ? c(bin, "ok", "on PATH") : c(bin, "fail", "not on PATH"));
+	for (const bin of runner.requires) out.push(onPath(bin) ? c(bin, "ok", "on PATH") : c(bin, "fail", "not on PATH"));
+	for (const bin of ["tmo", "resource-lock"]) {
+		out.push(onPath(bin) ? c(bin, "ok", "on PATH") : c(bin, "warn", "not on PATH (timeouts / shared-resource locks unavailable)"));
 	}
+	if (name !== "herdr") out.push(c("runner guard", "warn", "no approval or spend guard for this runner"));
 
 	const verify = path.join(top, "scripts", "verify.sh");
 	if (run("test", ["-f", verify]).code !== 0) out.push(c("scripts/verify.sh", "fail", "missing"));

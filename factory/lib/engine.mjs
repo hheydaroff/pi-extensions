@@ -45,13 +45,13 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		if (!ledger) return;
 		try {
 			const all = Object.values(t.reviews || {});
-			const row = { ts: now().toISOString(), type: "task", task: t.id, profile: t.profile, repo: path.basename(top), outcome, rounds: (t.round || 0) + 1, verify_pass: !!t.verify?.pass, findings_block: (t.judge?.blocking || []).length, findings_dropped: (t.judge?.dropped || []).length, flags: t.judge?.flags || [], reviewers: Object.keys(t.reviews || {}), cost: Math.round((t.cost || 0) * 1000) / 1000, created: t.created, ...extra };
+			const row = { ts: now().toISOString(), type: "task", task: t.id, profile: t.profile, repo: path.basename(top), outcome, rounds: (t.round || 0) + 1, verify_pass: !!t.verify?.pass, findings_block: (t.judge?.blocking || []).length, findings_dropped: (t.judge?.dropped || []).length, flags: t.judge?.flags || [], reviewers: Object.keys(t.reviews || {}), cost: t.costKnown || t.cost > 0 ? Math.round((t.cost || 0) * 1000) / 1000 : null, created: t.created, ...extra };
 			void all;
 			fs.mkdirSync(path.dirname(ledger), { recursive: true });
 			fs.appendFileSync(ledger, `${JSON.stringify(row)}\n`, { mode: 0o600 });
 		} catch { /* the ledger never changes a verdict */ }
 	};
-	const addCost = (t, name) => { const c = runner.cost(name); if (c) t.cost = (t.cost || 0) + c; };
+	const addCost = (t, name) => { const c = runner.cost(name); if (c != null) { t.cost = (t.cost || 0) + c; t.costKnown = true; } };
 
 	// ---------- intake ----------
 	function add(input) {
@@ -350,7 +350,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		const rev = Object.entries(t.reviews || {}).map(([c, r]) => `- ${c}: ${r.verdict} (${(r.findings || []).length} finding(s))`).join("\n");
 		const flags = (t.judge?.flags || []).map((f) => `- ${f}`).join("\n") || "- none";
 		const warns = Object.entries(t.reviews || {}).flatMap(([c, r]) => (r.findings || []).filter((f) => f.severity !== "block").map((f) => `- [${c}/${f.severity}] ${f.file}${f.line ? `:${f.line}` : ""} ${f.claim}`)).join("\n") || "- none";
-		return `## ${t.title}\n\n${t.intent}\n\n### Acceptance\n${(t.acceptance || []).map((a) => `- [x] ${a}`).join("\n")}\n\n### Evidence\n- verify: ${t.verify?.pass ? "passed" : "not run"} (run by the orchestrator in the worktree, round ${t.verify?.round})\n- diff: ${t.diff?.files.length} file(s), ${t.diff?.lines} changed line(s), size budget ${t.size}\n- rounds: ${t.round + 1}, cost: $${(t.cost || 0).toFixed(2)}\n\n### Reviews (fresh context, read-only)\n${rev}\n\n### Flags for the human\n${flags}\n\n### Non-blocking findings\n${warns}\n\n_Opened as a draft by the factory (task ${t.id}). A human merges._\n`;
+		return `## ${t.title}\n\n${t.intent}\n\n### Acceptance\n${(t.acceptance || []).map((a) => `- [x] ${a}`).join("\n")}\n\n### Evidence\n- verify: ${t.verify?.pass ? "passed" : "not run"} (run by the orchestrator in the worktree, round ${t.verify?.round})\n- diff: ${t.diff?.files.length} file(s), ${t.diff?.lines} changed line(s), size budget ${t.size}\n- rounds: ${t.round + 1}, cost: ${t.costKnown || t.cost > 0 ? `${t.cost.toFixed(2)}` : "n/a"}\n\n### Reviews (fresh context, read-only)\n${rev}\n\n### Flags for the human\n${flags}\n\n### Non-blocking findings\n${warns}\n\n_Opened as a draft by the factory (task ${t.id}). A human merges._\n`;
 	}
 
 	// ---------- manual controls ----------
