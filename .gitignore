@@ -13,3 +13,5 @@ tests/vault-memory-lock/scratch-home/
 # Private internal design doc — local only, never commit.
 AI-REVIEW-WORKFLOW.md
 .factory/
+tests/lane-guard/lane.cjs
+tests/lane-guard/spend.cjs
