@@ -157,7 +157,7 @@ function hook(c, o) {
 	if (o._[1] !== "install") { console.error("usage: factory hook install"); return 2; }
 	const dir = path.join(c.top, ".githooks");
 	fs.mkdirSync(dir, { recursive: true });
-	fs.writeFileSync(path.join(dir, "pre-push"), `#!/usr/bin/env bash\n# factory: lane branches may only be pushed when scripts/verify.sh passes in the checkout being pushed from.\nwhile read -r lref lsha rref rsha; do\n  case "$rref" in refs/heads/lane/*) bash "$(git rev-parse --show-toplevel)/scripts/verify.sh" >/dev/null 2>&1 || { echo "pre-push: scripts/verify.sh failed; lane push refused" >&2; exit 1; } ;; esac\ndone\nexit 0\n`, { mode: 0o755 });
+	fs.writeFileSync(path.join(dir, "pre-push"), `#!/usr/bin/env bash\n# factory: lane branches may only be pushed when scripts/verify.sh passes. Runs once per push, not once per branch.\nlane=0\nwhile read -r lref lsha rref rsha; do\n  case "$rref" in refs/heads/lane/*) lane=1 ;; esac\ndone\n[ "$lane" = 1 ] || exit 0\necho "pre-push: running scripts/verify.sh (about 30 s)..." >&2\nbash "$(git rev-parse --show-toplevel)/scripts/verify.sh" >/dev/null 2>&1 || { echo "pre-push: scripts/verify.sh failed; lane push refused" >&2; exit 1; }\necho "pre-push: verify ok" >&2\nexit 0\n`, { mode: 0o755 });
 	git(c.top, "config", "core.hooksPath", ".githooks");
 	console.log("installed .githooks/pre-push and set core.hooksPath=.githooks (commit .githooks/ to share it)");
 	return 0;
