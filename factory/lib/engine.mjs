@@ -10,6 +10,13 @@ import { depsMet, find, note, SIZES, TERMINAL, validateTask } from "./store.mjs"
 
 const TAGS = { code: "cod", security: "sec", privacy: "pri", docs: "doc", "test-quality": "tst", "fact-checker": "fac", "gap-finder": "gap", quiz: "qui" };
 const PATCH_MAX = 300_000;
+/** Open a draft PR/MR for the remote's provider. Returns the exec result, or null for an unsupported provider (never falls through to another host's helper). */
+export function createReview(exec, remote, { title, bodyFile, base, branch, cwd }) {
+	if (remote.provider === "github") return exec("gh", ["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", bodyFile], { cwd });
+	if (remote.provider === "gitlab") return exec("glab", ["mr", "create", "--draft", "--target-branch", base, "--source-branch", branch, "--title", title, "--description-file", bodyFile, "--yes"], { cwd });
+	if (remote.provider === "bitbucket") return exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", branch, "--dest", base, "--draft"], { cwd });
+	return null;
+}
 export const render = (tpl, v) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (v[k] ?? ""));
 const bullets = (a) => (a || []).map((x) => `- ${x}`).join("\n");
 const tail = (s, n = 40) => s.split("\n").slice(-n).join("\n");
@@ -305,10 +312,8 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 			const title = `${t.title} [factory ${t.id}]`;
 			const bodyFile = path.join(runDir(t), "pr-body.md");
 			let r;
-			if (remote.provider === "github") r = exec("gh", ["pr", "create", "--draft", "--base", p.baseBranch, "--head", t.branch, "--title", title, "--body-file", bodyFile], { cwd: t.worktree });
-			else if (remote.provider === "gitlab") r = exec("glab", ["mr", "create", "--draft", "--target-branch", p.baseBranch, "--source-branch", t.branch, "--title", title, "--description-file", bodyFile, "--yes"], { cwd: t.worktree });
-			else if (remote.provider === "bitbucket") r = exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", t.branch, "--dest", p.baseBranch, "--draft"], { cwd: t.worktree });
-			else { store.save(data); return { ok: false, error: `pushed ${t.branch}, but no PR support for provider ${remote.provider}` }; }
+			r = createReview(exec, remote, { title, bodyFile, base: p.baseBranch, branch: t.branch, cwd: t.worktree });
+			if (!r) { store.save(data); return { ok: false, error: `pushed ${t.branch}, but no PR support for provider ${remote.provider}` }; }
 			if (r.code !== 0) { store.save(data); return { ok: false, error: `pushed ${t.branch}, but PR creation failed: ${r.out.trim().slice(0, 300)}` }; }
 			url = (r.out.match(/https?:\/\/\S+/) || [null])[0];
 		}

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { checkNote } from "../../factory/lib/cite.mjs";
-import { createEngine } from "../../factory/lib/engine.mjs";
+import { createEngine, createReview } from "../../factory/lib/engine.mjs";
 import { git, remoteInfo } from "../../factory/lib/git.mjs";
 import { judge, parseReview, supported } from "../../factory/lib/judge.mjs";
 import { fakeRunner } from "../../factory/lib/runner.mjs";
@@ -208,7 +208,7 @@ test("validation: acceptance, profile, angles", () => {
 // ---------- ship ----------
 function shipper(remote) {
 	const calls = [];
-	const exec = (cmd, args, o) => { calls.push([cmd, ...args]); return { code: 0, out: cmd === "gh" ? "https://github.com/o/r/pull/7\n" : "", stdout: "" }; };
+	const exec = (cmd, args, o) => { calls.push([cmd, ...args]); return { code: 0, out: cmd === "gh" ? "https://github.com/o/r/pull/7\n" : cmd === "glab" ? "Creating merge request\nhttps://gitlab.com/grp/sub/repo/-/merge_requests/3\n" : "", stdout: "" }; };
 	const s = setup((c) => { if (c.role === "build") { commit(c.cwd, { "ok.txt": "1", "a.mjs": "1\n" }); return "done"; } return PASS; }, { exec });
 	if (remote) git(s.top, "remote", "add", "origin", remote);
 	s.engine.add(T()); s.run();
@@ -247,6 +247,7 @@ test("ship: gitlab remote uses glab mr create with exact flags and pushes only t
 	const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r));
 	const push = calls.find((c) => c[0] === "git" && c[1] === "push");
 	assert.deepEqual(push, ["git", "push", "origin", "lane/t1:lane/t1"]);
+	assert.equal(r.pr, "https://gitlab.com/grp/sub/repo/-/merge_requests/3");
 	const glab = calls.find((c) => c[0] === "glab");
 	const body = path.join(s.engine.store.dir, "runs/t1/pr-body.md");
 	assert.deepEqual(glab.slice(1, 3), ["mr", "create"]);
@@ -257,6 +258,12 @@ test("ship: unknown provider never calls bb.sh, gh or glab", () => {
 	const { s, calls } = shipper("git@git.example.org:o/r.git");
 	s.engine.ship("t1");
 	assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh" || c[0] === "glab" || (c[0] === "git" && c[1] === "push")));
+});
+test("createReview: unknown or none provider returns null and never execs (no bb.sh fallthrough)", () => {
+	const calls = [];
+	const exec = (...a) => { calls.push(a); return { code: 0, out: "" }; };
+	for (const provider of ["unknown", "none", "gitea"]) assert.equal(createReview(exec, { provider, owner: "o", repo: "r" }, { title: "t", bodyFile: "b", base: "main", branch: "x", cwd: "." }), null);
+	assert.equal(calls.length, 0);
 });
 test("ship: refuses unless ship_ready, refuses protected branch, refuses unknown ids", () => {
 	const { s } = shipper("git@github.com:o/r.git");
