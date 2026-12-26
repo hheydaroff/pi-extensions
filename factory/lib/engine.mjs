@@ -10,13 +10,20 @@ import { depsMet, find, note, SIZES, TERMINAL, validateTask } from "./store.mjs"
 
 const TAGS = { code: "cod", security: "sec", privacy: "pri", docs: "doc", "test-quality": "tst", "fact-checker": "fac", "gap-finder": "gap", quiz: "qui" };
 const PATCH_MAX = 300_000;
+/** CLI each provider needs to open a PR/MR (bitbucket goes through bb.sh, no PATH tool). */
+const PR_TOOL = { github: "gh", gitlab: "glab", forgejo: "tea", bitbucket: null };
+const TEA_BODY_MAX = 100_000;
 /** Open a draft PR/MR for the remote's provider. Returns the exec result, or null for an unsupported provider (never falls through to another host's helper). */
 export function createReview(exec, remote, { title, bodyFile, base, branch, cwd }) {
 	if (remote.provider === "github") return exec("gh", ["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", bodyFile], { cwd });
 	if (remote.provider === "gitlab") return exec("glab", ["mr", "create", "--draft", "--target-branch", base, "--source-branch", branch, "--title", title, "--description-file", bodyFile, "--yes"], { cwd });
 	if (remote.provider === "bitbucket") return exec("bash", [path.join(os.homedir(), ".agents/skills/pr-create/scripts/bb.sh"), "create", remote.owner, remote.repo, "--title", title, "--body-file", bodyFile, "--source", branch, "--dest", base, "--draft"], { cwd });
-	if (remote.provider === "forgejo") return exec("tea", ["pr", "create", "--base", base, "--head", branch, "--title", `Draft: ${title}`, "--description", fs.readFileSync(bodyFile, "utf8")], { cwd });
+	if (remote.provider === "forgejo") return exec("tea", ["pr", "create", "--base", base, "--head", branch, "--title", `Draft: ${title}`, "--description", teaBody(bodyFile)], { cwd });
 	return null;
+}
+function teaBody(bodyFile) {
+	const b = fs.readFileSync(bodyFile, "utf8");
+	return b.length > TEA_BODY_MAX ? `${b.slice(0, TEA_BODY_MAX)}\n\n[body truncated at ${TEA_BODY_MAX} characters; full text in ${bodyFile}]\n` : b;
 }
 export const render = (tpl, v) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (v[k] ?? ""));
 const bullets = (a) => (a || []).map((x) => `- ${x}`).join("\n");
@@ -306,15 +313,18 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		const result = { ok: true, branch: t.branch, provider: remote.provider };
 		if (remote.provider === "none" || remote.provider === "unknown") { t.state = "shipped"; t.pr = null; log(t, `no usable remote (${remote.provider}): branch ${t.branch} is ready locally`); record(t, "shipped_local"); store.save(data); return { ...result, note: "no remote; branch ready locally", body: path.join(runDir(t), "pr-body.md") }; }
 		if (noPush) { store.save(data); return { ...result, note: "stopped before push (--no-push)", body: path.join(runDir(t), "pr-body.md") }; }
-		if (!noPr && remote.provider === "forgejo" && exec("tea", ["--version"], { cwd: t.worktree }).code !== 0) { store.save(data); return { ok: false, error: "the tea CLI is not on PATH (needed for forgejo/gitea remotes): install tea and run 'tea login add' for this host; nothing was pushed" }; }
+		if (!noPr) {
+			if (!Object.hasOwn(PR_TOOL, remote.provider)) { store.save(data); return { ok: false, error: `no PR support for provider ${remote.provider}: nothing was pushed` }; }
+			const tool = PR_TOOL[remote.provider];
+			if (tool && exec(tool, ["--version"], { cwd: t.worktree }).code !== 0) { store.save(data); return { ok: false, error: `the ${tool} CLI is not on PATH (needed for ${remote.provider} remotes${tool === "tea" ? ": install tea and run 'tea login add' for this host" : ""}): nothing was pushed` }; }
+		}
 		const push = exec("git", ["push", "origin", `${t.branch}:${t.branch}`], { cwd: t.worktree });
 		if (push.code !== 0) { store.save(data); return { ok: false, error: `push failed: ${push.out.trim().slice(0, 300)}` }; }
 		let url = null;
 		if (!noPr) {
 			const title = `${t.title} [factory ${t.id}]`;
 			const bodyFile = path.join(runDir(t), "pr-body.md");
-			let r;
-			r = createReview(exec, remote, { title, bodyFile, base: p.baseBranch, branch: t.branch, cwd: t.worktree });
+			const r = createReview(exec, remote, { title, bodyFile, base: p.baseBranch, branch: t.branch, cwd: t.worktree });
 			if (!r) { store.save(data); return { ok: false, error: `pushed ${t.branch}, but no PR support for provider ${remote.provider}` }; }
 			if (r.code !== 0) { store.save(data); return { ok: false, error: `pushed ${t.branch}, but PR creation failed: ${r.out.trim().slice(0, 300)}` }; }
 			url = (r.out.match(/https?:\/\/\S+/) || [null])[0];
