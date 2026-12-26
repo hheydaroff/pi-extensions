@@ -72,9 +72,9 @@ test("doctor: bitbucket needs bb.sh; auth reports env var names only, never valu
 });
 
 test("doctor: missing hook, tools and gitignore fail", () => {
-	const { exec } = fake({ hooks: "", missing: ["tmo", "herdr-subagent"] });
+	const { exec } = fake({ hooks: "", missing: ["herdr-subagent"] });
 	const cs = runDoctor({ exec, top: "/repo", home: "/h" });
-	for (const n of ["pre-push hook", "tmo", "herdr-subagent"]) assert.equal(byName(cs, n).status, "fail", n);
+	for (const n of ["pre-push hook", "herdr-subagent"]) assert.equal(byName(cs, n).status, "fail", n);
 });
 
 test("doctor: --json shape is {name,status,detail}", () => {

@@ -9,7 +9,7 @@ import { createEngine } from "./lib/engine.mjs";
 import { exitCode, formatDoctor, runDoctor } from "./lib/doctor.mjs";
 import { git, mainTop, sh } from "./lib/git.mjs";
 import { parseReview } from "./lib/judge.mjs";
-import { herdrRunner } from "./lib/runner.mjs";
+import { selectRunner } from "./lib/runner.mjs";
 import { find, openStore, TERMINAL, validateTask } from "./lib/store.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -42,15 +42,17 @@ export function context(o) {
 	const key = crypto.createHash("sha1").update(storeDir).digest("hex").slice(0, 8);
 	const ledger = ENV.FACTORY_LEDGER || path.join(HOME, ".pi", "agent", "factory-ledger.jsonl");
 	const profiles = loadProfiles();
-	const runner = herdrRunner();
+	const { name: runnerName, runner } = selectRunner(profiles, ENV, storeDir);
 	const engine = createEngine({ store, runner, profiles, top: top || cwd, promptsDir: path.join(HERE, "prompts"), workRoot: path.join("/tmp", "factory", key), ledger });
-	return { top, store, engine, profiles, runner, ledger };
+	return { top, store, engine, profiles, runner, runnerName, ledger };
 }
 
+const costKnown = (t) => t.costKnown || t.cost > 0;
+const costText = (t) => (costKnown(t) ? `$${t.cost.toFixed(2)}` : "n/a");
 const ICON = { ready: "·", building: "▶", reviewing: "🔍", ship_ready: "✅", needs_human: "🛑", shipped: "📦", done: "📦", abandoned: "✖" };
 function statusText(data) {
 	if (!data.tasks.length) return "no tasks. Add one: factory add --id x --title ... --intent ... --accept \"...\" (or factory plan \"<goal>\")";
-	return data.tasks.map((t) => `${ICON[t.state] || "?"} ${t.id.padEnd(15)} ${t.state.padEnd(11)} ${t.profile.padEnd(8)} r${(t.round || 0) + 1} $${(t.cost || 0).toFixed(2)}${t.passes ? " passes" : ""}${t.reason ? `  — ${t.reason}` : ""}${t.pr ? `  ${t.pr}` : ""}`).join("\n");
+	return data.tasks.map((t) => `${ICON[t.state] || "?"} ${t.id.padEnd(15)} ${t.state.padEnd(11)} ${t.profile.padEnd(8)} r${(t.round || 0) + 1} ${costText(t)}${t.passes ? " passes" : ""}${t.reason ? `  — ${t.reason}` : ""}${t.pr ? `  ${t.pr}` : ""}`).join("\n");
 }
 
 async function main(argv) {
@@ -58,7 +60,8 @@ async function main(argv) {
 	if (!cmd || cmd === "help") return console.log(HELP), 0;
 	if (cmd === "doctor") {
 		const top = mainTop(o.repo ? path.resolve(o.repo) : process.cwd()) || (o.repo ? path.resolve(o.repo) : process.cwd());
-		const checks = runDoctor({ exec: sh, top, env: ENV, home: HOME });
+		const { name, runner } = selectRunner(loadProfiles());
+		const checks = runDoctor({ exec: sh, top, env: ENV, home: HOME, name, runner });
 		console.log(o.json ? JSON.stringify(checks, null, 2) : formatDoctor(checks));
 		return exitCode(checks);
 	}
@@ -139,9 +142,9 @@ function plan(c, o) {
 			console.log("\nReview it, then: factory plan-accept   (or edit .factory/proposal.json first)");
 			return errs.length ? 2 : 0;
 		}
-		if (s.state === "blocked") { console.error(`planner is waiting for your answer: peek with herdr-subagent peek sa-${name}`); return 3; }
+		if (s.state === "blocked") { console.error(`planner is waiting for your answer: inspect it with: ${c.runner.hint(name)}`); return 3; }
 		if (s.state !== "working") { console.error(`✖ planner ${s.state}: ${s.reply || ""}`); return 1; }
-		if (Date.now() - t0 > 540000) { console.error("planner still running after 9 min; rerun later with herdr-subagent result"); return 124; }
+		if (Date.now() - t0 > 540000) { console.error(`planner still running after 9 min; rerun later; inspect with: ${c.runner.hint(name)}`); return 124; }
 		sleep(10000);
 	}
 }
@@ -156,7 +159,9 @@ function report(c, o) {
 	const shipped = fin.filter((r) => ["draft_pr", "shipped_local", "done"].includes(r.outcome));
 	const hr = rows.filter((r) => r.outcome === "human_result");
 	const merged = hr.filter((r) => r.human_result === "merged").length;
-	console.log(`Factory report, last ${days} days: ${fin.length} finished task(s)\n  outcomes: ${JSON.stringify(by)}\n  median cost: $${med(fin.map((r) => r.cost || 0)).toFixed(2)} (shipped only: $${med(shipped.map((r) => r.cost || 0)).toFixed(2)}); suggested role cap = 3x = $${(3 * med(shipped.map((r) => r.cost || 0))).toFixed(2)}\n  reworked (rounds>1): ${fin.filter((r) => r.rounds > 1).length}/${fin.length}\n  needs-human rate: ${fin.length ? Math.round(100 * (by.needs_human || 0) / fin.length) : 0}%\n  reviewer findings blocking/dropped: ${fin.reduce((n, r) => n + (r.findings_block || 0), 0)}/${fin.reduce((n, r) => n + (r.findings_dropped || 0), 0)}\n  your verdicts: ${hr.length} (merged ${merged}, other ${hr.length - merged})${hr.length ? `, merge rate ${Math.round(100 * merged / hr.length)}%` : ""}`);
+	const known = (a) => a.filter((r) => typeof r.cost === "number").map((r) => r.cost);
+	const cost = (a, k = 1) => (known(a).length ? `$${(k * med(known(a))).toFixed(2)}` : "n/a");
+	console.log(`Factory report, last ${days} days: ${fin.length} finished task(s)\n  outcomes: ${JSON.stringify(by)}\n  median cost: ${cost(fin)} (shipped only: ${cost(shipped)}); suggested role cap = 3x = ${cost(shipped, 3)}\n  reworked (rounds>1): ${fin.filter((r) => r.rounds > 1).length}/${fin.length}\n  needs-human rate: ${fin.length ? Math.round(100 * (by.needs_human || 0) / fin.length) : 0}%\n  reviewer findings blocking/dropped: ${fin.reduce((n, r) => n + (r.findings_block || 0), 0)}/${fin.reduce((n, r) => n + (r.findings_dropped || 0), 0)}\n  your verdicts: ${hr.length} (merged ${merged}, other ${hr.length - merged})${hr.length ? `, merge rate ${Math.round(100 * merged / hr.length)}%` : ""}`);
 	return 0;
 }
 
@@ -182,7 +187,7 @@ const HELP = `factory <command>
   result <id> merged|closed|changes_requested   record your verdict (feeds report)
   report [--days 30]       outcomes, cost, rework and needs-human rates
   hook install             pre-push hook: lane/* pushes need scripts/verify.sh green
-  doctor [--json]          preflight: git, tools, verify.sh, hook, remote CLI; exit 1 if any FAIL
+  doctor [--json]          preflight: git, chosen runner (FACTORY_RUNNER, profile "runner", default herdr), tools, verify.sh, hook, remote CLI; exit 1 if any FAIL
   Store: <repo>/.factory (or $FACTORY_DIR). Never merges; never pushes anything but lane/<id>.`;
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

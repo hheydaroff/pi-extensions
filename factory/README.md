@@ -1,6 +1,6 @@
 # factory
 
-A resumable multi-agent pipeline on top of pi, herdr and git. You write a task with checkable acceptance; agents build and review it; **you** merge.
+A resumable multi-agent pipeline on top of pi, an agent runner (herdr by default) and git. You write a task with checkable acceptance; agents build and review it; **you** merge.
 
 ```
 add/plan -> build (own worktree) -> verify (orchestrator runs it) -> review (fresh, read-only, per concern) -> judge (script) -> ship (draft PR) -> you merge
@@ -25,6 +25,18 @@ The override wins over URL detection. Forgejo/Gitea/Codeberg is **push-only by d
 ## Commands
 See `factory help`. Typical: `factory plan "<goal>"`, `factory plan-accept`, `factory run`, `factory show <id>`, `factory ship <id>`, `factory result <id> merged`, `factory report`.
 `factory run` is bounded (default 540 s) and safe to re-run; exit 0 settled, 3 a child waits on your approval, 124 time budget hit.
+
+## Runners
+The engine talks to one runner interface (`spawn`, `poll`, `stop`, `cost`). Pick it with env `FACTORY_RUNNER`, else a `runner` key in a profile json (`"command"` or `{"name": "command", "command": "..."}`), else `herdr`. An unknown name lists the valid ones. `factory doctor` checks only the chosen runner's binaries.
+- `herdr`: today's behaviour, needs `herdr-subagent` (and Herdr). Cost is read from the agent's session file.
+- `command`: runs your own agent CLI as a detached background process, so it works in any terminal. Template from env `FACTORY_RUNNER_COMMAND` or profile `runner.command`. Placeholders `{name} {cwd} {role} {tools}` are shell-quoted; the prompt arrives on stdin; stdout is the reply. Exit 0 = done, anything else = failed. State lives in `$FACTORY_RUNNER_DIR` (default `~/.local/state/factory-runner`) in a per-store subdirectory (mode 0700; files 0600): `<name>.out`, `.err`, `.pid` (pid plus start time, checked before `stop` kills anything), `.exit`. `stop` kills the whole process group. Cost is unknown and shown as `n/a` (never 0, never summed). Inspect a running agent with `tail -f <dir>/<name>.out`. Example: `FACTORY_RUNNER=command FACTORY_RUNNER_COMMAND='claude -p --allowedTools {tools}' factory run`.
+- **Warning:** the `command` runner has no read-only enforcement, no approval prompts and no spend cap. `{tools}` and `{role}` are only passed to your command; whether it honours them is up to it. Reviewers and the planner are not sandboxed. Use a throwaway checkout or a sandboxed agent.
+
+Example (the agent must print only its final answer on stdout):
+```
+FACTORY_RUNNER=command FACTORY_RUNNER_COMMAND='cd {cwd} && claude -p --allowedTools {tools}' factory run
+```
+Caveat: only `herdr` has approval and spend guards. `factory doctor` warns about this for other runners; the `command` agent runs with whatever rights you give it. `{tools}` is empty when the factory does not restrict tools, and the `command` runner does not enforce read-only roles itself, so make the template do it.
 
 ## Tests
 `bash tests/factory/run.sh` (no LLM; real temp git repos plus a fake agent runner). `node factory/replay/run.mjs` runs planted-defect diffs through the real reviewers (about $1.60); run it after any change to a reviewer prompt or the judge.
