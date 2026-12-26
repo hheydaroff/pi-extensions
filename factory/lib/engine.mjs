@@ -31,6 +31,16 @@ function teaBody(bodyFile) {
 }
 export const render = (tpl, v) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => (v[k] ?? ""));
 const bullets = (a) => (a || []).map((x) => `- ${x}`).join("\n");
+const OWNER_CAP = 4000;
+/** Append an owner note; keep the newest notes within OWNER_CAP chars in total. */
+export function addOwnerNote(t, text) {
+	const n = String(text || "").trim().slice(0, OWNER_CAP);
+	if (!n) return;
+	const notes = [...(t.ownerNotes || []), n];
+	while (notes.length > 1 && notes.join("").length > OWNER_CAP) notes.shift();
+	t.ownerNotes = notes;
+}
+const ownerBlock = (t) => (t.ownerNotes?.length ? `\n## Owner decisions (accepted scope, do not flag as scope creep)\n${bullets(t.ownerNotes)}\nEarlier owner decisions stay in force even if reviewers warn about scope: do not remove or undo that work. Real bugs inside it still need fixing.\n` : "");
 const tail = (s, n = 40) => s.split("\n").slice(-n).join("\n");
 
 export function createEngine({ store, runner, profiles, top, promptsDir, workRoot, ledger, now = () => new Date(), exec = sh, verifyRun }) {
@@ -81,7 +91,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 			}
 			const budget = SIZES[t.size];
 			const rev = reviewerPlan(t, null);
-			const prev = previous ? render(P("rework.md"), { round: t.round, findings: previous }) : "";
+			const prev = previous || t.ownerNotes?.length ? render(P("rework.md"), { round: t.round, findings: previous || "(none: the owner restarted this task)", owner: ownerBlock(t) }) : "";
 			const brief = render(P("worker-code.md"), { id: t.id, title: t.title, intent: t.intent, acceptance: bullets(t.acceptance), size: t.size, max_files: budget.files, max_lines: budget.lines, files_hint: (t.files_hint || []).join(", ") || "decide, keep it minimal", protected: p.protectedPaths.join(", "), branch: t.branch, verify: p.verify, reviewers: rev.join(", "), previous: prev });
 			fs.writeFileSync(path.join(t.worktree, "TASK.md"), `${brief}\n`);
 			const name = agentName(t, `b${t.round + 1}`);
@@ -197,7 +207,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		const fr = path.join(cwd, ".fr");
 		fs.rmSync(fr, { recursive: true, force: true });
 		fs.mkdirSync(fr, { recursive: true });
-		const taskMd = `# ${t.title}\n\n## Intent\n${t.intent}\n\n## Acceptance\n${bullets(t.acceptance)}\n${t.angles ? `\n## Angles\n${bullets(t.angles)}\n` : ""}`;
+		const taskMd = `# ${t.title}\n\n## Intent\n${t.intent}\n\n## Acceptance\n${bullets(t.acceptance)}\n${t.angles ? `\n## Angles\n${bullets(t.angles)}\n` : ""}${ownerBlock(t)}`;
 		fs.writeFileSync(path.join(fr, "TASK.md"), taskMd);
 		let inputs, diff = null;
 		if (p.kind === "code") {
@@ -250,7 +260,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		startQueuedReviews(t);
 		if (Object.values(t.reviews).some((r) => r.state !== "done")) return;
 		const reviews = Object.fromEntries(Object.entries(t.reviews).map(([c, r]) => [c, { ok: r.ok, error: r.error, verdict: r.verdict, findings: r.findings || [] }]));
-		const d = judge({ verify: t.verify, reviews, required: Object.keys(t.reviews), corpus: t.corpus || [], diff: t.diff || null, size: t.size, protectedPaths: p.protectedPaths, sizes: SIZES, round: t.round + 1, maxRounds: p.maxRounds, evidence: p.kind === "code" ? "found" : "present" });
+		const d = judge({ verify: t.verify, reviews, required: Object.keys(t.reviews), corpus: t.corpus || [], ownerNotes: t.ownerNotes || [], diff: t.diff || null, size: t.size, protectedPaths: p.protectedPaths, sizes: SIZES, round: t.round + 1, maxRounds: p.maxRounds, evidence: p.kind === "code" ? "found" : "present" });
 		t.judge = d;
 		const lines = d.blocking.map((f) => `- [${f.concern}] ${f.file ? `${f.file}${f.line ? `:${f.line}` : ""}: ` : ""}${f.claim} (evidence: ${f.evidence})`).join("\n");
 		decide(t, d, lines);
@@ -355,7 +365,7 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 
 	// ---------- manual controls ----------
 	function mutate(id, fn) { const data = store.load(), t = find(data, id); if (!t) return { ok: false, error: `no task ${id}` }; const r = fn(t, data); store.save(data); return { ok: true, ...r }; }
-	const retry = (id, noteText = "") => mutate(id, (t) => { if (!["needs_human", "ship_ready"].includes(t.state)) return { error: `task is ${t.state}` }; t.round = 0; t.reason = ""; startBuild(t, noteText ? `- (from the owner) ${noteText}` : ""); return {}; });
+	const retry = (id, noteText = "") => mutate(id, (t) => { if (!["needs_human", "ship_ready"].includes(t.state)) return { error: `task is ${t.state}` }; t.round = 0; t.reason = ""; addOwnerNote(t, noteText); startBuild(t, noteText ? `- (from the owner) ${noteText}` : ""); return {}; });
 	const abandon = (id, { removeWt = false } = {}) => mutate(id, (t) => { for (const a of t.agents || []) runner.stop(a.name); for (const r of Object.values(t.reviews || {})) if (r.name) runner.stop(r.name); t.state = "abandoned"; log(t, "abandoned by owner"); record(t, "abandoned"); if (removeWt && t.worktree) removeWorktree(top, t.worktree, t.branch, { deleteBranch: true }); return {}; });
 	const humanResult = (id, result) => mutate(id, (t) => { t.human_result = result; log(t, `human result: ${result}`); record(t, "human_result", { human_result: result }); return {}; });
 

@@ -33,6 +33,17 @@ export function supported(f, corpus = [], { requireFound = true } = {}) {
 	return probes.some((p) => hay.includes(p)) ? { ok: true } : { ok: false, why: "evidence not found in diff, files or logs" };
 }
 
+const SCOPE_RE = /scope[- ]?creep|out of scope|outside (the )?(task |stated )?scope|beyond (the )?(task |stated )?scope|not (asked|requested) for|unrequested/i;
+const GENERIC = new Set(["scope", "creep", "task", "asked", "requested", "unrequested", "added", "change", "changes", "owner", "which", "these", "there", "their", "about", "beyond", "outside", "implemented", "feature", "features", "that", "this", "with", "from", "have", "were", "been", "should", "into", "also", "does", "code"]);
+const words = (s) => new Set((String(s).toLowerCase().match(/[a-z0-9_./-]{4,}/g) || []).filter((w) => !GENERIC.has(w)));
+const SERIOUS_RE = /secur|privacy|private|data[- ]?loss|lose data|leak|inject|vulnerab|credential|secret|fail(s|ing)? test|tests? fail|crash/i;
+/** A warn/info scope-creep finding is moot when it points at work an owner note asked for (2+ shared distinctive words with one note). Never a block, never security/privacy/data-loss/failing-test. */
+export function coveredByOwner(f, notes = []) {
+	if (!notes.length || f.severity === "block" || !SCOPE_RE.test(`${f.claim} ${f.evidence}`)) return false;
+	if (SERIOUS_RE.test(`${f.claim} ${f.evidence}`)) return false;
+	const fw = words(`${f.claim} ${f.file || ""}`);
+	return notes.some((n) => { const nw = words(n); return [...fw].filter((w) => nw.has(w)).length >= 2; });
+}
 const isTest = (p) => /(^|\/)(tests?|__tests__)\//.test(p) || /\.(test|spec)\.[a-z]+$/.test(p);
 const matches = (p, pats) => pats.some((g) => (g.endsWith("/") ? p.startsWith(g) : p === g));
 
@@ -59,6 +70,7 @@ export function judge(i) {
 		for (const f of r.findings) {
 			const s = supported(f, i.corpus, { requireFound: i.evidence !== "present" });
 			if (!s.ok) { dropped.push({ concern: c, claim: f.claim, why: s.why }); continue; }
+			if (coveredByOwner(f, i.ownerNotes)) { dropped.push({ concern: c, claim: f.claim, why: "scope creep finding covered by an owner decision" }); continue; }
 			if (f.severity === "block") blocking.push({ concern: c, ...f });
 		}
 		if (r.verdict === "block" && !blocking.some((b) => b.concern === c)) flags.push(`reviewer '${c}' said block without supported evidence`);
