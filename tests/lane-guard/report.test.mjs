@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(here, "..", "..", "lane-guard", "approval-report.mjs");
-const { buildReport } = await import(CLI);
+const { buildReport, factorySection } = await import(CLI);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rep-"));
 let n = 0, bad = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { bad++; console.log("FAIL", name, "\n ", e.message); } };
@@ -40,7 +40,27 @@ t("per-role table, cap only with enough samples", () => {
 });
 t("empty ledger does not crash", () => assert.match(buildReport({ records: [], allow: [], now }), /0 ledger records/));
 
-const env = { ...process.env, PI_NETWORK_ALLOWLIST: path.join(tmp, "a.json"), PI_APPROVAL_LEDGER: path.join(tmp, "l.jsonl"), PI_SPEND_DIR: path.join(tmp, "s"), HERDR_SUBAGENT: "" };
+const fr = (o) => ({ type: "task", ts: ts(1), outcome: "done", cost: 1, rounds: 1, ...o });
+const frs = [fr({}), fr({ cost: 3, rounds: 2, outcome: "draft_pr" }), fr({ outcome: "needs_human", cost: 2 }), fr({ ts: ts(60), outcome: "abandoned" }),
+  fr({ outcome: "human_result", human_result: "merged" }), fr({ outcome: "human_result", human_result: "merged" }), fr({ outcome: "human_result", human_result: "closed" }), fr({ outcome: "human_result", human_result: "closed", ts: ts(90) })];
+t("factory: counts, cost, rework, needs-human, window", () => {
+  const s = factorySection(frs, 30, now);
+  assert.match(s, /^## Factory/); assert.match(s, /3 finished task\(s\)/); assert.match(s, /done 1, draft_pr 1, needs_human 1/);
+  assert.match(s, /median cost: \$2\.00/); assert.match(s, /rework rate \(rounds>1\): 1\/3 \(33%\)/); assert.match(s, /needs-human rate: 33%/);
+  assert.doesNotMatch(s, /abandoned/);
+});
+t("factory: merge rate maths from human_result in window", () => assert.match(factorySection(frs, 30, now), /merge rate: 67% \(merged 2 of 3/));
+t("factory: no verdicts", () => assert.match(factorySection([fr({})], 30, now), /no verdicts yet/));
+t("factory: empty, out-of-window and non-task give no section", () => {
+  assert.equal(factorySection([], 30, now), ""); assert.equal(factorySection([fr({ ts: ts(60) })], 30, now), "");
+  assert.equal(factorySection([fr({ type: "other" }), null, "x"], 30, now), ""); assert.equal(factorySection(undefined, 30, now), "");
+});
+t("factory: report unchanged without records, section appended with", () => {
+  assert.equal(buildReport({ records, allow, now, factoryRecords: [] }), buildReport({ records, allow, now }));
+  assert.match(buildReport({ records, allow, now, factoryRecords: frs }), /\n## Factory\n/);
+});
+
+const env = { ...process.env, PI_NETWORK_ALLOWLIST: path.join(tmp, "a.json"), PI_APPROVAL_LEDGER: path.join(tmp, "l.jsonl"), PI_SPEND_DIR: path.join(tmp, "s"), HERDR_SUBAGENT: "", FACTORY_LEDGER: path.join(tmp, "f.jsonl") };
 const cli = (...a) => spawnSync("node", [CLI, ...a], { env, encoding: "utf8" });
 t("promote needs a reason", () => assert.equal(cli("promote", "x.example.com").status, 1));
 t("promote rejects junk host", () => assert.equal(cli("promote", "x y;rm", "--reason", "r").status, 1));
@@ -52,5 +72,11 @@ t("promote then list then demote", () => {
 });
 t("refused inside a child", () => assert.equal(spawnSync("node", [CLI, "promote", "x.example.com", "--reason", "r"], { env: { ...env, HERDR_SUBAGENT: "1" }, encoding: "utf8" }).status, 2));
 t("report command runs on an empty ledger", () => assert.match(cli("report").stdout, /Approval report/));
+
+t("factory ledger: missing file no section; corrupt line skipped", () => {
+  assert.doesNotMatch(cli("report").stdout, /## Factory/);
+  fs.writeFileSync(env.FACTORY_LEDGER, "{not json\n" + JSON.stringify({ type: "task", ts: new Date().toISOString(), outcome: "done", cost: 1 }) + "\n");
+  const r = cli("report"); assert.equal(r.status, 0); assert.match(r.stdout, /## Factory\n1 finished task/);
+});
 
 console.log(`report: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);

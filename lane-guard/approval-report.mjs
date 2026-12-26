@@ -15,6 +15,7 @@ import path from "node:path";
 
 const home = os.homedir();
 const LEDGER = process.env.PI_APPROVAL_LEDGER || path.join(home, ".pi", "agent", "approval-ledger.jsonl");
+const FACTORY = process.env.FACTORY_LEDGER || path.join(home, ".pi", "agent", "factory-ledger.jsonl");
 const ALLOW = process.env.PI_NETWORK_ALLOWLIST || path.join(home, ".pi", "agent", "network-allowlist.json");
 const SPEND = process.env.PI_SPEND_DIR || path.join(home, ".local", "state", "herdr-subagent", "spend");
 const DAY = 86400_000;
@@ -25,6 +26,29 @@ export function readLedger(file = LEDGER) {
 		return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
 	} catch { return []; }
 }
+/** Factory ledger rows; a missing or unreadable file gives []. */
+export const readFactoryLedger = (file = FACTORY) => readLedger(file);
+
+/** Pure: factory ledger records -> "## Factory" markdown for the last `days`, or "" when none. Mirrors factory.mjs report(). */
+export function factorySection(records, days = 30, now = Date.now()) {
+	const since = now - days * DAY;
+	const rows = (Array.isArray(records) ? records : []).filter((r) => r && r.type === "task" && Date.parse(r.ts) >= since);
+	const fin = rows.filter((r) => ["draft_pr", "shipped_local", "done", "needs_human", "abandoned"].includes(r.outcome));
+	const shipped = fin.filter((r) => ["draft_pr", "shipped_local", "done"].includes(r.outcome));
+	const hr = rows.filter((r) => r.outcome === "human_result");
+	if (!fin.length && !hr.length) return "";
+	const by = {}; for (const r of fin) by[r.outcome] = (by[r.outcome] || 0) + 1;
+	const cost = (a) => `$${median(a.map((r) => r.cost || 0)).toFixed(2)}`;
+	const merged = hr.filter((r) => r.human_result === "merged").length;
+	const reworked = fin.filter((r) => r.rounds > 1).length;
+	return ["## Factory", `${fin.length} finished task(s) in the last ${days} days.`,
+		`- outcomes: ${Object.entries(by).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}`,
+		`- median cost: ${cost(fin)} (shipped only: ${cost(shipped)})`,
+		`- rework rate (rounds>1): ${reworked}/${fin.length} (${pct(reworked, fin.length)})`,
+		`- needs-human rate: ${pct(by.needs_human || 0, fin.length)}`,
+		`- your merge rate: ${hr.length ? `${pct(merged, hr.length)} (merged ${merged} of ${hr.length} verdicts)` : "no verdicts yet"}`, ""].join("\n");
+}
+
 export const loadAllow = (file = ALLOW) => { try { return JSON.parse(fs.readFileSync(file, "utf8")).hosts ?? []; } catch { return []; } };
 const saveAllow = (hosts) => {
 	fs.mkdirSync(path.dirname(ALLOW), { recursive: true });
@@ -37,7 +61,7 @@ const median = (xs) => { if (!xs.length) return 0; const s = [...xs].sort((a, b)
 const table = (head, rows) => [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
 
 /** Pure: ledger records + allowlist + spend files -> markdown. */
-export function buildReport({ records, allow, spendRecs = [], days = 30, now = Date.now() }) {
+export function buildReport({ records, allow, spendRecs = [], days = 30, now = Date.now(), factoryRecords = [] }) {
 	const since = now - days * DAY;
 	const R = records.filter((r) => Date.parse(r.ts) >= since);
 	const owner = R.filter((r) => r.decided_by === "owner");
@@ -111,6 +135,8 @@ export function buildReport({ records, allow, spendRecs = [], days = 30, now = D
 		};
 		out.push(table(["role", "children", "median", "p90", "max", "suggested cap (3x median)"], [...byRole].map(row)), "");
 	} else out.push("no child spend recorded yet", "");
+	const fsec = factorySection(factoryRecords, days, now);
+	if (fsec) out.push(fsec);
 	return out.join("\n");
 }
 
@@ -136,7 +162,7 @@ export function main(argv) {
 	const { o, rest } = flags(args);
 	if (process.env.HERDR_SUBAGENT) { console.error("approval-report: refused inside a herdr child (the allowlist belongs to the owner)"); return 2; }
 	if (cmd === "report") {
-		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), days: Number(o.days) || 30 });
+		const md = buildReport({ records: readLedger(), allow: loadAllow(), spendRecs: readSpend(), factoryRecords: readFactoryLedger(), days: Number(o.days) || 30 });
 		if (o.out) { fs.writeFileSync(o.out, md + "\n"); console.log(`wrote ${o.out}`); } else console.log(md);
 		return 0;
 	}
