@@ -40,7 +40,7 @@ export function addOwnerNote(t, text) {
 	while (notes.length > 1 && notes.join("").length > OWNER_CAP) notes.shift();
 	t.ownerNotes = notes;
 }
-const ownerBlock = (t) => (t.ownerNotes?.length ? `\n## Owner decisions (accepted scope, do not flag as scope creep)\n${bullets(t.ownerNotes)}\n` : "");
+const ownerBlock = (t) => (t.ownerNotes?.length ? `\n## Owner decisions (accepted scope, do not flag as scope creep)\n${bullets(t.ownerNotes)}\nEarlier owner decisions stay in force even if reviewers warn about scope: do not remove or undo that work. Real bugs inside it still need fixing.\n` : "");
 const tail = (s, n = 40) => s.split("\n").slice(-n).join("\n");
 
 export function createEngine({ store, runner, profiles, top, promptsDir, workRoot, ledger, now = () => new Date(), exec = sh, verifyRun }) {

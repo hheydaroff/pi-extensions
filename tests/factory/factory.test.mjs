@@ -432,6 +432,11 @@ test("owner notes persist across retries, a retry without a note keeps them, and
 	const last = seen.builds.at(-1);
 	assert.match(last, /--json flag[\s\S]*cache layer/); assert.match(last, /stay in force even if reviewers warn about scope/);
 });
+test("rework brief has no 'stay in force' line without owner notes", () => {
+	const { seen } = stuck();
+	assert.ok(seen.builds.length > 1);
+	assert.ok(seen.builds.every((b) => !/stay in force/.test(b)));
+});
 test("owner notes are capped at 4000 chars, newest kept", () => {
 	const { s } = stuck();
 	for (const n of ["a".repeat(3000), "b".repeat(3000), "c".repeat(10000)]) { s.engine.retry("t1", n); s.run(10); }
@@ -453,13 +458,22 @@ test("reviewer TASK.md has an Owner decisions section only when notes exist", ()
 	assert.match(fs.readFileSync(path.join(PROMPTS, "review-wrapper.md"), "utf8"), /NOT scope creep[\s\S]*real bugs/i);
 });
 test("judge ignores scope-creep findings covered by an owner note but keeps real bugs", () => {
-	const f = (claim) => ({ severity: "block", file: "cli.mjs", line: 3, claim, evidence: "`const json = true`" });
+	const f = (claim, severity = "warn") => ({ severity, file: "cli.mjs", line: 3, claim, evidence: "`const json = true`" });
 	const rv = (...fs_) => ({ code: { ok: true, verdict: "block", findings: fs_ } });
 	const corpus = ["const json = true"];
 	const notes = ["add the json output flag"];
 	const creep = f("scope creep: the json flag was not requested");
-	assert.equal(judge(base({ reviews: rv(creep), corpus, ownerNotes: notes })).action, "ship");
-	assert.equal(judge(base({ reviews: rv(creep), corpus })).action, "rework");
-	assert.equal(judge(base({ reviews: rv(f("the json flag crashes on empty input")), corpus, ownerNotes: notes })).action, "rework");
-	assert.equal(judge(base({ reviews: rv(f("scope creep: unrelated database migration added")), corpus, ownerNotes: notes })).action, "rework");
+	assert.equal(judge(base({ reviews: rv(creep), corpus, ownerNotes: notes })).dropped.length, 1);
+	assert.equal(judge(base({ reviews: rv(creep), corpus })).dropped.length, 0);
+	assert.equal(judge(base({ reviews: rv(f("the json flag crashes on empty input", "block")), corpus, ownerNotes: notes })).action, "rework");
+	assert.equal(judge(base({ reviews: rv(f("scope creep: unrelated database migration added", "block")), corpus, ownerNotes: notes })).action, "rework");
+});
+test("judge: owner cover never suppresses a block, a single shared word, or serious findings", () => {
+	const f = (claim, severity) => ({ severity, file: "cli.mjs", line: 3, claim, evidence: "`const json = true`" });
+	const corpus = ["const json = true"], notes = ["add the json output flag"];
+	const run = (x) => judge(base({ reviews: { code: { ok: true, verdict: x.severity, findings: [x] } }, corpus, ownerNotes: notes }));
+	assert.equal(run(f("scope creep: the json output flag was not requested", "block")).action, "rework");
+	assert.equal(run(f("scope creep: the json output flag was not requested", "warn")).dropped.length, 1);
+	assert.equal(run(f("scope creep: the json thing was not requested", "warn")).dropped.length, 0);
+	assert.equal(run(f("scope creep: the json output flag leaks a secret", "warn")).dropped.length, 0);
 });
