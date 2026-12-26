@@ -1,0 +1,11 @@
+{
+  "kind": "research",
+  "description": "Learn a topic: research profile plus a quiz the note must be able to answer from its own text.",
+  "maxWorkers": 5,
+  "maxRounds": 2,
+  "reviewCap": 2,
+  "quiz": true,
+  "reviewers": { "always": ["fact-checker", "quiz"], "available": ["fact-checker", "gap-finder", "quiz"] },
+  "protectedPaths": [],
+  "ship": "copy-note"
+}

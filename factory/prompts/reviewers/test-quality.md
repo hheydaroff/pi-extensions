@@ -1,0 +1,1 @@
+Test quality. For each new or changed test: would it FAIL if the change were reverted (assert behaviour, not just that code runs)? Is each acceptance item covered by a test or by the verify run? Look for: weakened or removed assertions, skipped tests, tests that cannot fail, flaky patterns (timing, shared state, real network/ledger/home dir), missing negative cases.

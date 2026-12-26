@@ -93,6 +93,6 @@ later.push(["ask lock: one holder at a time, dead holder taken over", async () =
 t("identity role", () => { assert.equal(lane.identity({ HERDR_SUBAGENT: "1", HERDR_SUBAGENT_ROLE: "scout" }).role, "scout"); assert.equal(lane.identity({ HERDR_SUBAGENT: "1" }).role, "unknown"); assert.equal(lane.identity({}).role, "parent"); });
 t("groups are isolated", () => assert.equal(spend.check("zzz", "x", true).kind, "ok"));
 t("config override", () => { const f = path.join(tmp, "cfg.json"); fs.writeFileSync(f, JSON.stringify({ child: 3, session: -1 })); process.env.PI_SPEND_CONFIG = f; assert.deepEqual([spend.loadCfg().child, spend.loadCfg().session], [3, 50]); });
-t("protected state pattern", () => { for (const s of ["/x/herdr-subagent/spend/g/c.json", "spend-caps.json", "approval-ledger.jsonl", "network-allowlist.json"]) assert.ok(spend.PROTECTED_STATE.test(s)); assert.ok(!spend.PROTECTED_STATE.test("src/main.ts")); });
+t("protected state pattern", () => { for (const s of ["/x/herdr-subagent/spend/g/c.json", "spend-caps.json", "approval-ledger.jsonl", "network-allowlist.json", "/repo/.factory/tasks.json", "factory-ledger.jsonl"]) assert.ok(spend.PROTECTED_STATE.test(s)); for (const ok of ["src/main.ts", "factory/lib/engine.mjs", "/tmp/factory/ab12/t1/note.md"]) assert.ok(!spend.PROTECTED_STATE.test(ok), ok); });
 
 (async () => { for (const [name, fn] of later) { try { await fn(); n++; } catch (e) { bad++; console.log("FAIL", name, "\n ", e.message); } } console.log(`${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0); })();

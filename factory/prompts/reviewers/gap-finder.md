@@ -1,0 +1,1 @@
+Gaps and consistency. Compare `note.md` with the intent and angles in TASK.md. Look for: an angle not covered, contradictions between sections, a conclusion not supported by the bullets under it, claims that need a comparison to mean anything, missing "Not verified" items. Evidence: quote the lines of note.md in backticks.

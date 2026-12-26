@@ -1,0 +1,10 @@
+{
+  "kind": "research",
+  "description": "Breadth research: one scout per angle, one synthesizer, deterministic citation check, fact-checker and gap-finder, result is a vault note (no PR).",
+  "maxWorkers": 5,
+  "maxRounds": 2,
+  "reviewCap": 2,
+  "reviewers": { "always": ["fact-checker", "gap-finder"], "available": ["fact-checker", "gap-finder"] },
+  "protectedPaths": [],
+  "ship": "copy-note"
+}

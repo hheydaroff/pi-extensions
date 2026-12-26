@@ -1,0 +1,12 @@
+{
+  "kind": "code",
+  "description": "Software change on a git repo: worktree lane, orchestrator-run verify, fresh-context reviewers, draft PR on the repo's own remote.",
+  "maxWorkers": 3,
+  "maxRounds": 2,
+  "reviewCap": 3,
+  "verify": "bash scripts/verify.sh",
+  "baseBranch": "main",
+  "reviewers": { "always": ["code", "security"], "available": ["code", "security", "privacy", "docs", "test-quality"] },
+  "protectedPaths": ["scripts/verify.sh", "tests/run-all.sh", ".githooks/", ".factory/"],
+  "ship": "draft-pr"
+}

@@ -1,0 +1,1 @@
+Correctness and fit. Does the diff satisfy EACH acceptance item in TASK.md? Look for: wrong or missing behaviour, unhandled errors and edge cases, scope creep (changes the task did not ask for), dead or duplicated code, leftover debug output, breaking changes to callers (grep for them).

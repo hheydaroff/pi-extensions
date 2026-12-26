@@ -1,0 +1,1 @@
+Documentation. Does the change alter behaviour, flags, commands, file layout or setup that README.md, AGENTS.md, SKILL.md, --help text or code comments describe? Look for: undocumented new flags/commands, docs that now say something false (grep for the old names), stale examples, missing mention in the right file. Docs need not be long; they must be true.

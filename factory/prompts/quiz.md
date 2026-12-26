@@ -1,0 +1,1 @@
+Also write `{{quizout}}`: 6 questions a reader should be able to answer after reading the note, each followed by `Answer:` and the answer taken from the note. Questions must be answerable from the note's text alone.

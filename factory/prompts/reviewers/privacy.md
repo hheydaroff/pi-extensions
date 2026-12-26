@@ -1,0 +1,1 @@
+Privacy and data handling. Look for: personal data or user content written to logs, files, ledgers or third-party services; secrets or identifiers stored in plain text; new data retention without a stated reason; data leaving the machine or the trust boundary; GDPR touchpoints (purpose, minimisation, deletion). If nothing touches data, pass with no findings.
