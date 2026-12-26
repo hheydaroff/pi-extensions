@@ -283,8 +283,31 @@ test("remoteInfo: override via FACTORY_HOSTS and git config; unknown host stays 
 	assert.equal(ri(top, {}).provider, "forgejo");
 	const gh = riTop("git@github.com:o/r.git"); assert.equal(ri(gh, { FACTORY_HOSTS: "github.com=forgejo" }).provider, "forgejo");
 });
-test("ship: forgejo remote uses tea pr create with exact args and a Draft: title; pushes only the lane refspec", () => {
-	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo";
+const withEnv = (env, fn) => { const saved = Object.keys(env).map((k) => [k, process.env[k]]); Object.assign(process.env, env); try { return fn(); } finally { for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+for (const [url, hosts, link] of [
+	["git@git.homelab:me/repo.git", "git.homelab=forgejo", "https://git.homelab/me/repo/compare/main...lane/t1"],
+	["ssh://git@git.homelab:2222/me/repo.git", "git.homelab=forgejo", "https://git.homelab/me/repo/compare/main...lane/t1"],
+	["https://git.homelab/me/repo", "git.homelab=forgejo", "https://git.homelab/me/repo/compare/main...lane/t1"],
+	["https://codeberg.org/me/repo.git", "", "https://codeberg.org/me/repo/compare/main...lane/t1"],
+]) test(`ship: forgejo default is push-only, never calls tea, returns compare link (${url})`, () => withEnv({ FACTORY_HOSTS: hosts }, () => {
+	delete process.env.FACTORY_FORGEJO_TEA;
+	const { s, calls } = shipper(url);
+	const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r));
+	assert.equal(r.pr, null); assert.equal(r.compare, link);
+	assert.ok(fs.existsSync(r.body));
+	assert.deepEqual(calls.filter((c) => c[0] === "git" && c[1] === "push"), [["git", "push", "origin", "lane/t1:lane/t1"]]);
+	assert.ok(!calls.some((c) => c[0] === "tea" || c[0] === "gh" || c[0] === "glab" || c[1]?.endsWith("bb.sh")));
+}));
+test("ship: forgejo push-only succeeds even when tea is absent", () => withEnv({ FACTORY_HOSTS: "git.homelab=forgejo" }, () => {
+	delete process.env.FACTORY_FORGEJO_TEA;
+	const exec = (cmd, args) => ({ code: cmd === "tea" ? 127 : 0, out: "", stdout: "" });
+	const s = setup((c) => { if (c.role === "build") { commit(c.cwd, { "ok.txt": "1", "a.mjs": "1\n" }); return "done"; } return PASS; }, { exec });
+	git(s.top, "remote", "add", "origin", "git@git.homelab:me/repo.git");
+	s.engine.add(T()); s.run();
+	const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r)); assert.equal(r.pr, null);
+}));
+test("ship: forgejo with FACTORY_FORGEJO_TEA=1 uses tea pr create with exact args and a Draft: title; pushes only the lane refspec", () => {
+	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo"; process.env.FACTORY_FORGEJO_TEA = "1";
 	try {
 		const { s, calls } = shipper("git@git.homelab:me/repo.git");
 		const r = s.engine.ship("t1"); assert.ok(r.ok, JSON.stringify(r));
@@ -293,10 +316,10 @@ test("ship: forgejo remote uses tea pr create with exact args and a Draft: title
 		const body = fs.readFileSync(path.join(s.engine.store.dir, "runs/t1/pr-body.md"), "utf8");
 		assert.deepEqual(tea, ["tea", "pr", "create", "--base", "main", "--head", "lane/t1", "--title", "Draft: Add thing [factory t1]", "--description", body]);
 		assert.ok(!calls.some((c) => c[1]?.endsWith("bb.sh") || c[0] === "gh" || c[0] === "glab"));
-	} finally { if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
+	} finally { delete process.env.FACTORY_FORGEJO_TEA; if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
 });
-test("ship: forgejo without tea on PATH errors naming tea and 'tea login add', and pushes nothing", () => {
-	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo";
+test("ship: forgejo opt-in without tea on PATH errors naming tea and 'tea login add', and pushes nothing", () => {
+	const saved = process.env.FACTORY_HOSTS; process.env.FACTORY_HOSTS = "git.homelab=forgejo"; process.env.FACTORY_FORGEJO_TEA = "1";
 	try {
 		const calls = [];
 		const exec = (cmd, args) => { calls.push([cmd, ...args]); return cmd === "tea" ? { code: 127, out: "", stdout: "" } : { code: 0, out: "", stdout: "" }; };
@@ -305,7 +328,7 @@ test("ship: forgejo without tea on PATH errors naming tea and 'tea login add', a
 		s.engine.add(T()); s.run();
 		const r = s.engine.ship("t1"); assert.equal(r.ok, false); assert.match(r.error, /tea/); assert.match(r.error, /tea login add/);
 		assert.ok(!calls.some((c) => c[0] === "git" && c[1] === "push"));
-	} finally { if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
+	} finally { delete process.env.FACTORY_FORGEJO_TEA; if (saved === undefined) delete process.env.FACTORY_HOSTS; else process.env.FACTORY_HOSTS = saved; }
 });
 test("ship: unknown/unsupported provider or missing CLI is rejected before git push", () => {
 	const run = (remote, hosts, missing) => {

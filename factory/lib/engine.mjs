@@ -13,6 +13,10 @@ const PATCH_MAX = 300_000;
 /** CLI each provider needs to open a PR/MR (bitbucket goes through bb.sh, no PATH tool). */
 const PR_TOOL = { github: "gh", gitlab: "glab", forgejo: "tea", bitbucket: null };
 const TEA_BODY_MAX = 100_000;
+/** Forgejo is push-only by default (tea cannot sign with a hardware key and no token is stored); FACTORY_FORGEJO_TEA=1 opts in to tea. */
+const teaOptIn = () => process.env.FACTORY_FORGEJO_TEA === "1";
+const prTool = (provider) => (provider === "forgejo" && !teaOptIn() ? null : PR_TOOL[provider]);
+const compareLink = (r, base, branch) => (r.host ? `https://${r.host}/${r.owner}/${r.repo}/compare/${base}...${branch}` : null);
 /** Open a draft PR/MR for the remote's provider. Returns the exec result, or null for an unsupported provider (never falls through to another host's helper). */
 export function createReview(exec, remote, { title, bodyFile, base, branch, cwd }) {
 	if (remote.provider === "github") return exec("gh", ["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", bodyFile], { cwd });
@@ -315,12 +319,20 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		if (noPush) { store.save(data); return { ...result, note: "stopped before push (--no-push)", body: path.join(runDir(t), "pr-body.md") }; }
 		if (!noPr) {
 			if (!Object.hasOwn(PR_TOOL, remote.provider)) { store.save(data); return { ok: false, error: `no PR support for provider ${remote.provider}: nothing was pushed` }; }
-			const tool = PR_TOOL[remote.provider];
+			const tool = prTool(remote.provider);
 			if (tool && exec(tool, ["--version"], { cwd: t.worktree }).code !== 0) { store.save(data); return { ok: false, error: `the ${tool} CLI is not on PATH (needed for ${remote.provider} remotes${tool === "tea" ? ": install tea and run 'tea login add' for this host" : ""}): nothing was pushed` }; }
 		}
 		const push = exec("git", ["push", "origin", `${t.branch}:${t.branch}`], { cwd: t.worktree });
 		if (push.code !== 0) { store.save(data); return { ok: false, error: `push failed: ${push.out.trim().slice(0, 300)}` }; }
-		let url = null;
+		let url = null, compare = null;
+		const pushOnly = remote.provider === "forgejo" && !teaOptIn();
+		if (pushOnly && !noPr) {
+			compare = compareLink(remote, p.baseBranch, t.branch);
+			t.state = "shipped"; t.pr = null;
+			log(t, `pushed ${t.branch}; open the PR manually: ${compare}`); record(t, "pushed", { pr: null, compare });
+			store.save(data);
+			return { ...result, pr: null, compare, body: path.join(runDir(t), "pr-body.md"), note: "pushed; no PR tool for forgejo (set FACTORY_FORGEJO_TEA=1 to use tea)" };
+		}
 		if (!noPr) {
 			const title = `${t.title} [factory ${t.id}]`;
 			const bodyFile = path.join(runDir(t), "pr-body.md");
