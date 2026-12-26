@@ -14,7 +14,7 @@ const PROMPTS = path.join(HERE, "..", "prompts");
 const args = process.argv.slice(2);
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
 const cap = args.includes("--cap") ? Number(args[args.indexOf("--cap") + 1]) : 3;
-const cases = JSON.parse(fs.readFileSync(path.join(HERE, "cases.json"), "utf8")).filter((c) => !only || only.includes(c.id));
+const cases = fs.readdirSync(HERE).filter((f) => /^cases(-\d+)?\.json$/.test(f)).sort().flatMap((f) => JSON.parse(fs.readFileSync(path.join(HERE, f), "utf8"))).filter((c) => !only || only.includes(c.id));
 const runner = herdrRunner();
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const BASE_FILES = { "README.md": "# demo\nSmall demo library.\n", "slugify.mjs": "export function slugify(t) { return String(t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); }\n", "scripts/verify.sh": "node --test *.test.mjs\n" };
