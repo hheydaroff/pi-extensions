@@ -86,6 +86,13 @@ async function session({ role = "child", cwd = wt, answers = [] } = {}) {
     const w = await c.call("write", { path: "/x/spend-caps.json", content: "{}" }); assert.equal(w.blocked, true);
     const p = await session({ role: "parent", cwd: main }); const r2 = await p.bash("ls ~/.local/state/herdr-subagent/spend"); assert.equal(r2.blocked, false);
   });
+  await t("file tools are judged by path: editing source that mentions the ledger is fine, touching the ledger is not", async () => {
+    const c = await session();
+    const ok = await c.call("edit", { path: "/repo/lane-guard/approval-report.mjs", edits: [{ oldText: "a", newText: "reads approval-ledger.jsonl and factory-ledger.jsonl and .factory/tasks.json" }] }); assert.equal(ok.blocked, false);
+    const bad1 = await c.call("edit", { path: "/home/u/.pi/agent/approval-ledger.jsonl", edits: [] }); assert.equal(bad1.blocked, true);
+    const bad2 = await c.call("read", { path: "/repo/.factory/tasks.json" }); assert.equal(bad2.blocked, true);
+    const bad3 = await c.bash("cat /repo/.factory/tasks.json"); assert.equal(bad3.blocked, true);
+  });
   // spend
   process.env.PI_SPEND_DIR = path.join(tmp, "spend");
   await t("spend: warn at 80% does not interrupt", async () => {

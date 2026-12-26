@@ -1120,7 +1120,9 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (process.env.HERDR_SUBAGENT && spend.PROTECTED_STATE.test(JSON.stringify(event.input ?? {}))) {
+		// File tools are judged by their target path only: the text being written may legitimately mention these names (docs, code that reads the ledger).
+		const protectedProbe = (): string => { const i: any = event.input ?? {}; return ["edit", "write", "read"].includes(event.toolName) ? JSON.stringify([i.path, i.file_path]) : JSON.stringify(i); };
+		if (process.env.HERDR_SUBAGENT && spend.PROTECTED_STATE.test(protectedProbe())) {
 			ledgerWrite({ action: "blocked", decided_by: "rule", rule: "protected-state", category: "spend", tool: event.toolName });
 			return { block: true, reason: "🛑 Spend caps, the approval ledger and the network allowlist belong to the owner. A child cannot read or change them." };
 		}
