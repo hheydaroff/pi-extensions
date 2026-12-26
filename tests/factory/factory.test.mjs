@@ -117,6 +117,20 @@ test("verify is run by the orchestrator: a worker claiming done without the file
 	const second = s.runner.calls.filter((c) => c.role === "build")[1].prompt;
 	assert.match(second, /Previous round/); assert.match(second, /verify failed/);
 });
+test("a worker that changes nothing is not verified or reviewed; it is sent back with what it said", () => {
+	let n = 0;
+	const s = setup((c) => { if (c.role === "build") { n++; if (n === 2) commit(c.cwd, { "ok.txt": "1", "a.mjs": "1\n" }); return n === 1 ? "blocked by a guard, could not start" : "done"; } return PASS; });
+	s.engine.add(T()); s.run();
+	const t = s.get("t1");
+	assert.equal(t.state, "ship_ready"); assert.equal(t.round, 1);
+	assert.match(s.runner.calls.filter((c) => c.role === "build")[1].prompt, /made no changes[\s\S]*blocked by a guard/);
+	assert.ok(t.history.some((h) => /no changes/.test(h.msg)));
+});
+test("a worker that never changes anything ends in needs_human, never in review", () => {
+	const s = setup((c) => (c.role === "build" ? "nothing" : PASS));
+	s.engine.add(T()); s.run(10);
+	assert.equal(s.get("t1").state, "needs_human"); assert.equal(s.runner.calls.filter((c) => c.role === "review").length, 0);
+});
 test("verify fails every round: needs_human, no silent retry, ledger row", () => {
 	const s = setup((c) => { if (c.role === "build") commit(c.cwd, { "a.mjs": `${Math.random()}\n` }); return PASS; });
 	s.engine.add(T()); s.run(10);

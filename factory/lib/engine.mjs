@@ -129,9 +129,19 @@ export function createEngine({ store, runner, profiles, top, promptsDir, workRoo
 		const p = prof(t), s = pollAgents(t);
 		if (s.blocked) { t.reason = `${s.blocked.name} is waiting for your answer (approval dialog)`; return; }
 		if (s.working) return;
-		if (s.failed) { t.state = "needs_human"; t.reason = `agent ${s.failed.name} failed: ${(s.failed.reply || "").slice(0, 200)}`; return log(t, t.reason); }
+		if (s.failed) {
+			const dead = /is not running/.test(s.failed.reply || "") && !t.restarted;
+			if (dead && p.kind === "code") { t.restarted = true; log(t, `agent ${s.failed.name} died; restarting the round once`); return startBuild(t, "The previous worker process died. Its committed work is in this worktree; check git log and continue."); }
+			t.state = "needs_human"; t.reason = `agent ${s.failed.name} failed: ${(s.failed.reply || "").slice(0, 200)}`; return log(t, t.reason);
+		}
 		t.reason = "";
 		if (p.kind === "code") {
+			const said = (t.agents.at(-1)?.reply || "").replace(/\s+/g, " ").slice(0, 400);
+			commitLeftovers(t.worktree, `factory: uncommitted changes from ${t.id} worker`);
+			if (!diffInfo(t.worktree, p.baseBranch).files.length) {
+				log(t, `worker made no changes (round ${t.round + 1})`);
+				return decide(t, judge({ verify: { pass: false }, reviews: {}, required: [], round: t.round + 1, maxRounds: p.maxRounds }), `you made no changes, so nothing can be verified or reviewed. Your last words were: ${said || "(none)"}. Make the change, commit it, and report.`);
+			}
 			const v = verifyCode(t);
 			log(t, `verify ${v.pass ? "passed" : "FAILED"} (round ${t.round + 1})`);
 			if (!v.pass) return decide(t, judge({ verify: { pass: false }, reviews: {}, required: [], round: t.round + 1, maxRounds: p.maxRounds }), `verify failed. Last lines of the log:\n${tail(v.log)}`);

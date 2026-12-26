@@ -124,4 +124,4 @@ export function extend(group: string, pane: string, scope: "child" | "session", 
 }
 
 /** Strings that only the owner may touch; a child's tool input mentioning one is blocked. */
-export const PROTECTED_STATE = /herdr-subagent\/spend|approval-report|spend-caps\.json|approval-ledger|network-allowlist|\.factory(\/|\b)|factory-ledger/;
+export const PROTECTED_STATE = /herdr-subagent\/spend|approval-report(?![.\w-])|spend-caps\.json|approval-ledger|network-allowlist|\.factory(\/|\b)|factory-ledger/;
