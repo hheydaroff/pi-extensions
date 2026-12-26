@@ -33,7 +33,11 @@ t("promotion candidate needs 5 asks and no denial", () => { assert.match(md, /`r
 t("denial on a listed host is a demotion hint", () => assert.match(md, /Demotion hints[\s\S]*api\.github\.com/));
 t("review soon flagged", () => assert.match(md, /old\.example\.com.*due/));
 t("auto tier + breaker + spend", () => { assert.match(md, /lane-rm \| 1/); assert.match(md, /Circuit breaker fired 1x/); assert.match(md, /stopped 1/); });
-t("suggested role cap is 3x median", () => assert.match(md, /\| 3 \| \$2\.00 \| \$9\.00 \| \$9\.00 \| \$6\.00 \|/));
+t("per-role table, cap only with enough samples", () => {
+  assert.match(md, /\| unlabelled \| 3 \| \$2\.00 \| \$9\.00 \| \$9\.00 \| \(need 5\+ children\) \|/);
+  const m2 = buildReport({ records, allow, now, spendRecs: [...[1, 2, 3, 4, 5].map((c) => ({ child: true, role: "scout", cost: c })), { child: true, role: "build", cost: 7 }] });
+  assert.match(m2, /\| scout \| 5 \| \$3\.00 \| \$5\.00 \| \$5\.00 \| \$9\.00 \|/); assert.match(m2, /\| build \| 1 \|/);
+});
 t("empty ledger does not crash", () => assert.match(buildReport({ records: [], allow: [], now }), /0 ledger records/));
 
 const env = { ...process.env, PI_NETWORK_ALLOWLIST: path.join(tmp, "a.json"), PI_APPROVAL_LEDGER: path.join(tmp, "l.jsonl"), PI_SPEND_DIR: path.join(tmp, "s"), HERDR_SUBAGENT: "" };

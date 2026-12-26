@@ -644,7 +644,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const file = process.env.PI_APPROVAL_LEDGER || path.join(os.homedir(), ".pi", "agent", "approval-ledger.jsonl");
 			const id = identity();
-			fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...rec, cwd: process.cwd(), child: id.child, pane: id.pane, group: id.group }) + "\n", { mode: 0o600 });
+			fs.appendFileSync(file, JSON.stringify({ ts: new Date().toISOString(), ...rec, cwd: process.cwd(), child: id.child, role: id.role, pane: id.pane, group: id.group }) + "\n", { mode: 0o600 });
 		} catch { /* the ledger must never break a security decision */ }
 	}
 	function ledger(entry: AuditEntry) {
@@ -1059,13 +1059,13 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 	// Every process records its own cost; a cap is reached on the child's own total or the group's sum. At 100% the
 	// next tool call is held, the owner is asked (herdr + phone), and a "no" stops the work with a handoff request.
 	// A child can neither raise a cap nor read/write the state: PROTECTED_STATE inputs are blocked for children.
-	let ownCost = 0;
+	let ownCost = 0; // seeded on session_start from what this pane/group already recorded, so a resumed parent does not restart at $0
 	let spendStopped = false;
 	const spendWarned = new Set<string>();
 	pi.on("message_end", async (event) => {
 		try {
 			const c = Number((event as any).message?.usage?.cost?.total ?? 0);
-			if (c > 0) { ownCost += c; const id = identity(); spend.record(id.group, id.pane, id.child, ownCost); }
+			if (c > 0) { const id = identity(); if (!ownCost) ownCost = spend.recorded(id.group, id.pane); ownCost += c; spend.record(id.group, id.pane, id.child, ownCost, id.role); }
 		} catch { /* accounting must never break a turn */ }
 	});
 	const money = (n: number) => `$${n.toFixed(2)}`;
@@ -1078,6 +1078,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 		}
 		const st = spend.check(id.group, id.pane, id.child);
 		if (st.kind === "ok") return undefined;
+		if (st.kind === "cap" && st.stopped) { spendStopped = true; return { block: true, reason: "🛑 The owner already declined to extend the session spend cap. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn." }; }
 		if (st.kind === "warn") {
 			const key = `${st.scope}`;
 			if (!spendWarned.has(key)) {
@@ -1101,6 +1102,7 @@ Reply with ONLY compact JSON: {"verdict":"allow"|"block","reason":"<20 words max
 		ledgerWrite({ action: yes ? "spend_extended" : "spend_stopped", decided_by: "owner", via: r.via, rule: `${st.scope}-cap`, category: "spend", spent: st.spent, cap: st.cap, extendedBy: yes ? add : 0 });
 		if (yes) { spend.extend(id.group, id.pane, st.scope); return undefined; }
 		spendStopped = true;
+		if (st.scope === "session") spend.stopSession(id.group);
 		return { block: true, reason: `🛑 ${st.scope} spend cap reached (${money(st.spent)} of ${money(st.cap)}) and the owner declined to extend it. Stop now: write your state and next step to HANDOFF-<name>.md in your working directory, then end your turn.` };
 	}
 

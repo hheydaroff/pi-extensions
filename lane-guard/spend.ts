@@ -39,11 +39,14 @@ const writeJson = (f: string, o: unknown) => {
 	fs.renameSync(tmp, f); // atomic: readers never see a torn file
 };
 
-export function record(group: string, pane: string, child: boolean, cost: number): void {
+/** Cost already recorded for this pane in this group (a resumed session continues from it, not from 0). */
+export const recorded = (group: string, pane: string): number => readJson(path.join(groupDir(group), `${safe(pane)}.json`))?.cost ?? 0;
+
+export function record(group: string, pane: string, child: boolean, cost: number, role = ""): void {
 	try {
 		const f = path.join(groupDir(group), `${safe(pane)}.json`);
 		const old = readJson(f) ?? {};
-		writeJson(f, { pane, child, cost, ts: Date.now(), extra: old.extra ?? 0, extensions: old.extensions ?? 0 });
+		writeJson(f, { pane, child, role: role || old.role || "", cost, ts: Date.now(), extra: old.extra ?? 0, extensions: old.extensions ?? 0 });
 	} catch { /* a failed write must not break a session */ }
 }
 
@@ -55,16 +58,22 @@ export const groupTotal = (group: string): number => {
 };
 const sessionExtra = (group: string): number => readJson(path.join(groupDir(group), "_session.json"))?.extra ?? 0;
 
+/** The owner declined a session extension: every process in the group stops without asking again. */
+export function stopSession(group: string): void {
+	try { const f = path.join(groupDir(group), "_session.json"); writeJson(f, { ...(readJson(f) ?? {}), stopped: true, ts: Date.now() }); } catch { /* best effort */ }
+}
+const sessionStopped = (group: string): boolean => !!readJson(path.join(groupDir(group), "_session.json"))?.stopped;
+
 export type SpendStatus =
 	| { kind: "ok" }
 	| { kind: "warn"; scope: "child" | "session"; spent: number; cap: number }
-	| { kind: "cap"; scope: "child" | "session"; spent: number; cap: number; extensions: number };
+	| { kind: "cap"; scope: "child" | "session"; spent: number; cap: number; extensions: number; stopped?: boolean };
 
 export function check(group: string, pane: string, child: boolean, cfg = loadCfg()): SpendStatus {
 	const me = readJson(path.join(groupDir(group), `${safe(pane)}.json`)) ?? { cost: 0, extra: 0, extensions: 0 };
 	const sessCap = cfg.session + sessionExtra(group);
 	const sess = groupTotal(group);
-	if (sess >= sessCap) return { kind: "cap", scope: "session", spent: sess, cap: sessCap, extensions: Math.round(sessionExtra(group) / cfg.extendSession) };
+	if (sess >= sessCap) return { kind: "cap", scope: "session", spent: sess, cap: sessCap, extensions: Math.round(sessionExtra(group) / cfg.extendSession), stopped: sessionStopped(group) };
 	if (child) {
 		const cap = cfg.child + (me.extra ?? 0);
 		if (me.cost >= cap) return { kind: "cap", scope: "child", spent: me.cost, cap, extensions: me.extensions ?? 0 };
@@ -79,7 +88,7 @@ export function extend(group: string, pane: string, scope: "child" | "session", 
 	if (scope === "session") {
 		const f = path.join(groupDir(group), "_session.json");
 		const extra = (readJson(f)?.extra ?? 0) + cfg.extendSession;
-		writeJson(f, { extra, ts: Date.now() });
+		writeJson(f, { extra, stopped: false, ts: Date.now() });
 		return cfg.session + extra;
 	}
 	const f = path.join(groupDir(group), `${safe(pane)}.json`);

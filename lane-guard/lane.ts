@@ -40,11 +40,11 @@ const git = (cwd: string, args: string[]): string | null => {
 };
 
 /** Who am I: child or parent, which spend group, which pane. No git calls. */
-export function identity(env: NodeJS.ProcessEnv = process.env): { child: boolean; group: string; pane: string } {
+export function identity(env: NodeJS.ProcessEnv = process.env): { child: boolean; group: string; pane: string; role: string } {
 	const child = !!env.HERDR_SUBAGENT;
 	const pane = env.HERDR_PANE_ID || `pid${process.pid}`;
 	const group = (child ? env.HERDR_SUBAGENT_GROUP : env.PI_SESSION_ID) || pane || "nogroup";
-	return { child, group, pane };
+	return { child, group, pane, role: env.HERDR_SUBAGENT_ROLE || (child ? "unknown" : "parent") };
 }
 
 export function laneContext(cwd: string, env: NodeJS.ProcessEnv = process.env): LaneCtx {
@@ -138,7 +138,16 @@ export function pushOwnBranch(cmd: string, lane: LaneCtx): AutoDecision | null {
 		if (a.startsWith("-")) return null; // --force, --delete, --mirror, --all, --tags, ...: the owner decides
 		pos.push(a);
 	}
-	if (pos.length !== 2) return null; // bare or remote-only `git push` follows push.default/upstream, which may point at main
+	if (pos.length > 2) return null;
+	if (pos.length < 2) {
+		// Bare or remote-only `git push`: safe only when git itself can push nothing but the current branch to its own name.
+		if (pos.length === 1 && !/^[A-Za-z0-9._-]+$/.test(pos[0])) return null;
+		const def = git(lane.worktree, ["config", "--get", "push.default"]) ?? "";
+		const remotePush = git(lane.worktree, ["config", "--get-regexp", "^remote\\..*\\.push$"]) ?? "";
+		const pushRemote = git(lane.worktree, ["config", "--get", `branch.${lane.branch}.pushRemote`]) ?? "";
+		if (!["", "simple", "current"].includes(def.trim()) || remotePush.trim() || pushRemote.trim()) return null;
+		return { kind: "lane-push", why: `bare push of own lane branch ${lane.branch}`, covers: /git push/i };
+	}
 	const [remote, spec] = pos;
 	if (!/^[A-Za-z0-9._-]+$/.test(remote)) return null;
 	if (spec !== undefined) {

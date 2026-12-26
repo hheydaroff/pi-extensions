@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+/**
+ * resource-lock: named lock with TTL for things lanes share (the one browser, dev ports 3710/3711/5173, a simulator).
+ *   resource-lock acquire <name> [--ttl 900] [--wait 300] [--note why]   exit 0 got it, 75 busy after waiting
+ *   resource-lock release <name>                                         only the holder (same owner id) releases
+ *   resource-lock status [name]
+ *   resource-lock run <name> [--ttl 900] [--wait 300] -- <command...>    acquire, run, always release
+ * A lock is stale when its TTL passed (for `run` also when its process is gone); the next caller takes it over.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+const DIR = process.env.PI_LOCK_DIR || path.join(os.homedir(), ".local", "state", "resource-locks");
+const NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/;
+const owner = () => process.env.HERDR_PANE_ID || `user${process.getuid()}`;
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const meta = (n) => { try { return JSON.parse(fs.readFileSync(path.join(DIR, n, "owner.json"), "utf8")); } catch { return null; } };
+const stale = (m, now = Date.now()) => !m || now > m.expires || (m.pid && !alive(m.pid));
+
+export function tryAcquire(name, ttl, note = "", pid = 0) {
+	fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
+	const d = path.join(DIR, name), now = Date.now();
+	for (let i = 0; i < 2; i++) {
+		try {
+			fs.mkdirSync(d); // atomic: exactly one caller wins
+			fs.writeFileSync(path.join(d, "owner.json"), JSON.stringify({ owner: owner(), pid, since: now, expires: now + ttl * 1000, note }));
+			return { ok: true };
+		} catch (e) {
+			if (e.code !== "EEXIST") throw e;
+			const m = meta(name);
+			if (m && m.owner === owner() && m.pid === pid) { m.expires = now + ttl * 1000; fs.writeFileSync(path.join(d, "owner.json"), JSON.stringify(m)); return { ok: true, renewed: true }; }
+			if (!stale(m, now)) return { ok: false, holder: m };
+			const gone = `${d}.stale.${process.pid}`; // take over atomically; losing the rename race just retries
+			try { fs.renameSync(d, gone); fs.rmSync(gone, { recursive: true, force: true }); } catch { /* someone else did */ }
+		}
+	}
+	return { ok: false, holder: meta(name) };
+}
+export function release(name) {
+	const m = meta(name);
+	if (!m) return "none";
+	if (m.owner !== owner() && !stale(m)) return "not-yours";
+	fs.rmSync(path.join(DIR, name), { recursive: true, force: true });
+	return "released";
+}
+const fmt = (n, m) => `${n}: held by ${m.owner} for ${Math.round((Date.now() - m.since) / 1000)}s, expires in ${Math.round((m.expires - Date.now()) / 1000)}s${m.note ? ` (${m.note})` : ""}${stale(m) ? " [stale]" : ""}`;
+
+function flags(a) { const o = {}, rest = []; for (let i = 0; i < a.length; i++) { if (a[i] === "--") { rest.push(...a.slice(i + 1)); break; } if (a[i].startsWith("--")) o[a[i].slice(2)] = a[++i]; else rest.push(a[i]); } return { o, rest }; }
+
+export function main(argv) {
+	const [cmd, ...r] = argv, { o, rest } = flags(r);
+	const name = rest[0];
+	if (cmd === "status") {
+		const names = name ? [name] : (fs.existsSync(DIR) ? fs.readdirSync(DIR).filter((n) => NAME.test(n)) : []);
+		if (!names.length) console.log("no locks");
+		for (const n of names) { const m = meta(n); console.log(m ? fmt(n, m) : `${n}: free`); }
+		return 0;
+	}
+	if (!["acquire", "release", "run"].includes(cmd) || !name || !NAME.test(name)) { console.error("usage: resource-lock acquire|release|status|run <name> [--ttl s] [--wait s] [--note x] [-- cmd...]"); return 2; }
+	if (cmd === "release") { const s = release(name); console.log(s); return s === "not-yours" ? 1 : 0; }
+	const ttl = Number(o.ttl) || 900, wait = Number(o.wait ?? 300);
+	const pid = cmd === "run" ? process.pid : 0; // acquire outlives the calling shell: only TTL (and owner id) govern it
+	const t0 = Date.now();
+	for (;;) {
+		const g = tryAcquire(name, ttl, o.note, pid);
+		if (g.ok) break;
+		if (Date.now() - t0 >= wait * 1000) { console.error(`busy: ${fmt(name, g.holder)}`); return 75; }
+		sleep(2000);
+	}
+	if (cmd === "acquire") { console.log(`acquired ${name} for ${ttl}s`); return 0; }
+	const argvRun = rest.slice(1);
+	if (!argvRun.length) { release(name); console.error("run needs a command after --"); return 2; }
+	const res = spawnSync(argvRun[0], argvRun.slice(1), { stdio: "inherit" });
+	release(name);
+	return res.status ?? 1;
+}
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname) process.exit(main(process.argv.slice(2)));

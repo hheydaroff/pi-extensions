@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const out = path.join(here, "turn.cjs");
+execFileSync("npx", ["--no-install", "esbuild", path.join(here, "../../turn-watch.ts"), "--format=cjs", "--bundle", "--platform=node", "--external:@earendil-works/*", `--outfile=${out}`, "--log-level=error"]);
+const { turnNotice } = (await import("node:module")).createRequire(import.meta.url)(out);
+assert.equal(turnNotice(799, 800, 1000), null);
+assert.match(turnNotice(800, 800, 1000), /800 turns/);
+assert.equal(turnNotice(801, 800, 1000), null);
+assert.equal(turnNotice(999, 800, 1000), null);
+assert.match(turnNotice(1000, 800, 1000), /HANDOFF/);
+assert.equal(turnNotice(1050, 800, 1000), null);
+assert.match(turnNotice(1100, 800, 1000), /1100 turns/);
+console.log("turn: 7 passed, 0 failed");
+import("node:fs").then((f) => f.rmSync(out, { force: true }));

@@ -103,10 +103,13 @@ export function buildReport({ records, allow, spendRecs = [], days = 30, now = D
 		`${children.size} children seen. Circuit breaker fired ${R.filter((r) => r.category === "breaker").length}x. Spend warnings ${ev("spend_warning")}, extended ${ev("spend_extended")}, stopped ${ev("spend_stopped")}.`, "");
 	const kids = spendRecs.filter((s) => s.child && s.cost > 0);
 	if (kids.length) {
-		const costs = kids.map((k) => k.cost), med = median(costs);
-		out.push(table(["children measured", "median", "p90", "max", "suggested role cap (3x median)"],
-			[[kids.length, `$${med.toFixed(2)}`, `$${[...costs].sort((a, b) => a - b)[Math.floor(costs.length * 0.9)].toFixed(2)}`, `$${Math.max(...costs).toFixed(2)}`, `$${(med * 3).toFixed(2)}`]]), "",
-			"Spend files have no role label yet, so this is one population. Split by role once the ledger carries one.", "");
+		const byRole = new Map();
+		for (const k of kids) { const r = k.role || "unlabelled"; byRole.set(r, [...(byRole.get(r) ?? []), k.cost]); }
+		const row = ([role, costs]) => {
+			const med = median(costs), s = [...costs].sort((a, b) => a - b);
+			return [role, costs.length, `$${med.toFixed(2)}`, `$${s[Math.min(s.length - 1, Math.floor(s.length * 0.9))].toFixed(2)}`, `$${s.at(-1).toFixed(2)}`, costs.length >= 5 ? `$${(med * 3).toFixed(2)}` : "(need 5+ children)"];
+		};
+		out.push(table(["role", "children", "median", "p90", "max", "suggested cap (3x median)"], [...byRole].map(row)), "");
 	} else out.push("no child spend recorded yet", "");
 	return out.join("\n");
 }

@@ -6,3 +6,9 @@ Context-aware approvals and spend caps for herdr-subagent children, used by `sec
 - `spend.ts`: per-child and per-session caps (`~/.pi/agent/spend-caps.json`, defaults $10 / $50, extend +$5 / +$25). State in `~/.local/state/herdr-subagent/spend/<parent session>/`.
 - `approval-report.mjs`: weekly retro over `~/.pi/agent/approval-ledger.jsonl`; `promote` / `demote` edit the allowlist (owner only, refused in a child).
 - Tests: `tests/lane-guard/run.sh` (units), `tests/security-boundary/child.cjs` (real security.ts as a child).
+
+## Tools (lane-guard/bin, symlinked into ~/.local/bin)
+- `tmo <secs> <cmd>`: timeout with process-tree kill, exit 124.
+- `resource-lock acquire|release|status|run <name>`: exclusive named lock with TTL (browser, dev ports). `acquire` is governed by TTL and owner (`HERDR_PANE_ID`); `run` also frees on process death.
+- `herdr-lane <name> "<prompt>"`: linked worktree `lane/<name>` plus a child, so the lane auto tier applies.
+- `turn-watch.ts` (extension): notifies at 800 turns, then every 100 from 1000 (set `PI_TURN_WARN` / `PI_TURN_HARD`).

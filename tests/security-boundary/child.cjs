@@ -25,7 +25,7 @@ const t = async (name, fn) => { try { await fn(); n++; } catch (e) { bad++; cons
 async function session({ role = "child", cwd = wt, answers = [] } = {}) {
   seq++;
   const env = role === "child"
-    ? { HERDR_SUBAGENT: "1", HERDR_PANE_ID: `pane${seq}`, HERDR_SUBAGENT_GROUP: `grp${process.pid}` }
+    ? { HERDR_SUBAGENT: "1", HERDR_PANE_ID: `pane${seq}`, HERDR_SUBAGENT_GROUP: process.env.TEST_GROUP || `grp${process.pid}`, HERDR_SUBAGENT_ROLE: "scout" }
     : { HERDR_SUBAGENT: "", HERDR_PANE_ID: `pane${seq}`, PI_SESSION_ID: `sess${seq}` };
   for (const [k, v] of Object.entries(env)) { if (v === "") delete process.env[k]; else process.env[k] = v; }
   const h = {}, entries = [], prompts = [];
@@ -114,6 +114,24 @@ async function session({ role = "child", cwd = wt, answers = [] } = {}) {
     for (let i = 0; i < 5; i++) spend.record(group, `other${i}`, true, 9.9); // 49.5 in this group
     const s = await session({ answers: [false] }); await s.spendMsg(1);
     const r = await s.bash("ls"); assert.equal(s.prompts.length, 1); assert.match(s.prompts[0].body, /session cap/); assert.equal(r.blocked, true);
+  });
+  await t("resumed session continues from recorded spend, role is stored", async () => {
+    const spend = require("./spend.cjs"); const group = `grp${process.pid}-resume`; process.env.TEST_GROUP = group;
+    spend.record(group, `pane${seq + 1}`, true, 9.5, "scout");
+    const s = await session({ answers: [false] }); await s.spendMsg(1); // 9.5 + 1 = 10.5 >= $10
+    const r = await s.bash("ls"); assert.equal(s.prompts.length, 1); assert.equal(r.blocked, true);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(process.env.PI_SPEND_DIR, group, `pane${seq}.json`), "utf8")).role, "scout");
+    assert.ok(ledger().some((x) => x.role === "scout" && x.child));
+    delete process.env.TEST_GROUP;
+  });
+  await t("declined session cap stops sibling children without a second prompt", async () => {
+    const spend = require("./spend.cjs"); const group = `grp${process.pid}-sess`; process.env.TEST_GROUP = group;
+    for (let i = 0; i < 5; i++) spend.record(group, `o${i}`, false, 9.9); // 49.5, parents have no child cap
+    const a = await session({ answers: [false] }); await a.spendMsg(1);
+    assert.equal((await a.bash("ls")).blocked, true); assert.equal(a.prompts.length, 1);
+    const b = await session({ answers: [true, true] }); // would approve if asked
+    const r = await b.bash("ls"); assert.equal(r.blocked, true); assert.equal(b.prompts.length, 0); assert.match(r.reason, /already declined/);
+    delete process.env.TEST_GROUP;
   });
   console.log(`child: ${n} passed, ${bad} failed`); process.exit(bad ? 1 : 0);
 })();

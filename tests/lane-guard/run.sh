@@ -8,4 +8,6 @@ npx --no-install esbuild ../../lane-guard/lane.ts --format=cjs --bundle --platfo
 npx --no-install esbuild ../../lane-guard/spend.ts --format=cjs --bundle --platform=node --outfile=spend.cjs --log-level=error
 perl -e 'alarm 60; exec @ARGV' node test.cjs
 node report.test.mjs
+node turn.test.mjs
+bash bin.test.sh
 rm -f lane.cjs spend.cjs

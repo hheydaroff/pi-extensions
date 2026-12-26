@@ -36,3 +36,19 @@ Waiting (do this, not `sleep N; herdr-subagent list`):
 - Stop children you are done with (`stop`). The transcript is kept; `result` still works afterwards.
 - A child cannot spawn children.
 - Never use `herdr pane send-text` or `send-keys` on a child; use `send`.
+
+## Spawn defaults (every spawn)
+- A safety preamble is prepended to every prompt (stay in cwd, `tmo` for anything that can hang, `resource-lock` for shared things, never retry a blocked command, handoff on spend cap, evidence-based final report). `--no-preamble` skips it.
+- `--role scout|build|review|explore|...` labels the child in the approval ledger and spend files, so `approval-report` can suggest per-role caps after 5+ children per role.
+- `tmo <secs> <cmd>`: hard timeout with process-tree kill (exit 124). Use it for osascript, network, browsers, servers.
+- `resource-lock run <name> --ttl 900 -- <cmd>` (or `acquire` / `release` / `status`): one holder at a time for the browser, dev ports 3710/3711/5173; TTL expiry frees a crashed holder.
+- `herdr-lane <name> "<prompt>" [--base main] [--role build]`: new worktree `<repo>-wt-<name>` on branch `lane/<name>` plus a child in it. The lane auto tier (delete inside the worktree, push the own branch) only works in such linked worktrees.
+
+## Recipes (pick one; default is one agent)
+| Recipe | Use when | Shape | Cap |
+|---|---|---|---|
+| Explore | N design options or approaches | 3-5 children, same BRIEF.md, one option each, cheap first pass, then refine 1-2 favourites. Brief must say the final medium and exclusions. | 5 |
+| Scout | research or reading, no edits | 3-7 read-only children (`--tools read,grep,find,ls --role scout`), line caps on the report, one synthesiser (you) afterwards. Web research stays in the parent: children have no web tools. | 7 |
+| Build | independent tasks with disjoint files | one `herdr-lane` per task, disjoint file ownership written in the brief, tests required, the lead commits and merges, hot files go to one lane at a time. Lanes under ~1.5 h; persist HANDOFF before a long run ends. | 3-6 |
+| Review | before merge | fresh-context reviewer (ideally another model) returns verdict + evidence; a second pass verifies the findings. Reviewers never edit. | 2 |
+Rules for all: poll with `watch --max`, never a sleep loop; "done" needs proof (command output, test result), not a claim; if two children need the same file, serialise them.

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# herdr-lane <name> [--base main] [--role build] [--repo DIR] "<task prompt>"
+# One lane = one linked worktree + one lane/<name> branch + one child pane. Disjoint ownership is the brief's job; the lead commits and merges.
+set -euo pipefail
+usage() { echo 'usage: herdr-lane <name> [--base BRANCH] [--role ROLE] [--repo DIR] "<task prompt>"' >&2; exit 2; }
+[ $# -ge 2 ] || usage
+name=$1; shift
+[[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,30}$ ]] || { echo "name must be lowercase letters, digits, dashes" >&2; exit 2; }
+base=main; role=build; repo=$PWD
+while [ $# -gt 1 ]; do case $1 in --base) base=$2; shift 2;; --role) role=$2; shift 2;; --repo) repo=$2; shift 2;; *) usage;; esac; done
+prompt=$1
+top=$(git -C "$repo" rev-parse --show-toplevel)
+wt="$(dirname "$top")/$(basename "$top")-wt-$name"
+[ -e "$wt" ] && { echo "worktree exists: $wt (remove it or pick another name)" >&2; exit 1; }
+git -C "$top" worktree add -q -b "lane/$name" "$wt" "$base"
+# dependencies are not shared between worktrees: link the common ones read-only-ish by reinstalling is the lane's job; say so
+cat >"$wt/LANE.md" <<L
+# Lane $name
+Branch lane/$name, base $base. Own only the files the task names. Commit on this branch; never push to $base. Install dependencies here if needed.
+Shared resources (browser, dev ports): wrap with \`resource-lock run <name> -- <cmd>\`. Hangable commands: \`tmo <secs> <cmd>\`.
+L
+echo "lane worktree: $wt (branch lane/$name)"
+exec herdr-subagent spawn --name "$name" --role "$role" --cwd "$wt" "$prompt"

@@ -24,8 +24,21 @@ const TRUST_FILE = process.env.HERDR_SUBAGENT_TRUST_FILE || join(homedir(), ".pi
  */
 export const CHILD_ENV_VARS = [`${CHILD_ENV}=1`, "PI_SKIP_VERSION_CHECK=1"];
 /** Env for a child pane: the base marker plus the spend group (the parent session), so caps sum per parent session. */
+let spawnRole = ""; // set by `spawn --role`; recorded in the approval ledger and spend files so caps can be tuned per role
+export const ROLE_RE = /^[a-z][a-z0-9-]{0,23}$/;
 export const childEnvVars = (env = process.env) =>
-	[...CHILD_ENV_VARS, ...(env.PI_SESSION_ID || env.HERDR_PANE_ID ? [`HERDR_SUBAGENT_GROUP=${env.PI_SESSION_ID || env.HERDR_PANE_ID}`] : [])];
+	[...CHILD_ENV_VARS, ...(env.PI_SESSION_ID || env.HERDR_PANE_ID ? [`HERDR_SUBAGENT_GROUP=${env.PI_SESSION_ID || env.HERDR_PANE_ID}`] : []), ...(spawnRole ? [`HERDR_SUBAGENT_ROLE=${spawnRole}`] : [])];
+
+/** Prepended to every delegated prompt (spawn --no-preamble to skip). Lessons from ~3,000 retro'd sessions. */
+export const PREAMBLE = `[Rules for this delegated task]
+- Stay inside your working directory; write only where the task says. Never delete anything outside it.
+- Wrap anything that can hang (osascript, network, browsers, servers) in a timeout: tmo <seconds> <command>. Use resource-lock for shared things (browser, dev ports 3710/3711/5173).
+- If a command is blocked by security or waits for approval, do NOT retry or work around it. Say what you needed and stop; the owner decides.
+- If you reach a spend cap you will be told to stop: write HANDOFF-<name>.md (done, next step, open questions) and end your turn.
+- Finish with a final report: what you did, what you verified (with evidence, not assumptions), what is unverified, in <= 400 words.
+
+[Task]
+`;
 
 /**
  * pi asks "trust this folder?" when a cwd has project-local .pi resources and no saved decision;
@@ -305,9 +318,12 @@ async function spawnCmd(argv, io) {
 	if (process.env[CHILD_ENV]) die("nested subagents are disabled (this pane is itself a subagent)");
 	const { opts, rest } = parse(argv, {
 		name: "str", tools: "str", model: "str", provider: "str", thinking: "str",
-		direction: "str", cwd: "str", tab: "str", here: "bool", "no-prompt": "bool",
+		direction: "str", cwd: "str", tab: "str", here: "bool", "no-prompt": "bool", role: "str", "no-preamble": "bool",
 	});
-	const prompt = readPrompt(rest);
+	if (opts.role !== undefined && !ROLE_RE.test(opts.role)) die(`--role must match ${ROLE_RE} (e.g. scout, build, review), got "${opts.role}"`);
+	spawnRole = opts.role ?? "";
+	let prompt = readPrompt(rest);
+	if (prompt && !opts["no-preamble"]) prompt = PREAMBLE + prompt;
 	if (!prompt && !opts["no-prompt"]) die('usage: spawn [--name n] [--tools a,b] [--direction right|down] "<prompt>"  (or "-" for stdin)');
 	if (opts.direction && !["right", "down"].includes(opts.direction)) die(`--direction must be right or down, got "${opts.direction}"`);
 
@@ -574,7 +590,7 @@ function stopCmd(argv, io) {
 }
 
 const HELP = `herdr-subagent <command>
-  spawn [--name n] [--tools a,b] [--model m] [--provider p] [--thinking t] [--cwd dir] [--tab label=${DEFAULT_TAB}] [--here] [--direction right|down] "<prompt>"|-
+  spawn [--name n] [--role scout|build|review|...] [--no-preamble] [--tools a,b] [--model m] [--provider p] [--thinking t] [--cwd dir] [--tab label=${DEFAULT_TAB}] [--here] [--direction right|down] "<prompt>"|-
                           children open in their own "${DEFAULT_TAB}" tab (focus stays with you); --here splits beside the caller instead
   list
   status <name>

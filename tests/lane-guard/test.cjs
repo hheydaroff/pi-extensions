@@ -31,12 +31,22 @@ t("rm not in parent", () => assert.equal(lane.autoDecision("rm -rf dist", wt, la
 t("rm needs every matched rule covered", () => assert.equal(ok("rm -rf dist", ["recursive delete", "rm under ~/Documents/Data"]), null));
 // push
 const push = (c) => lane.autoDecision(c, wt, L, ["Ask before git push"]);
-for (const c of ["git push origin lane/a", "git push -u origin lane/a", "git push origin HEAD", "git push origin lane/a:lane/a", "git push origin HEAD:lane/a"])
+for (const c of ["git push origin lane/a", "git push -u origin lane/a", "git push origin HEAD", "git push origin lane/a:lane/a", "git push origin HEAD:lane/a", "git push", "git push origin", "git push -u origin"])
   t("push ok: " + c, () => assert.equal(push(c)?.kind, "lane-push"));
-for (const c of ["git push", "git push origin", "git push origin main", "git push origin lane/a:main", "git push origin HEAD:main", "git push --force origin lane/a", "git push -f origin lane/a",
+for (const c of ["git push origin main", "git push 'origin;id'", "git push origin lane/a:main", "git push origin HEAD:main", "git push --force origin lane/a", "git push -f origin lane/a",
   "git push origin +lane/a", "git push origin :lane/a", "git push --delete origin lane/a", "git push origin lane/b", "git push origin lane/a main", "git push origin lane/a; git push origin main", "git push --all origin", "git push origin 'lane/a' && rm -rf /"])
   t("push refused: " + c, () => assert.equal(push(c), null));
+for (const [k, v] of [["push.default", "matching"], ["push.default", "upstream"]]) {
+  sh(wt, "config", k, v); t(`bare push refused with ${k}=${v}`, () => { assert.equal(push("git push"), null); assert.equal(push("git push origin"), null); assert.equal(push("git push origin lane/a")?.kind, "lane-push"); }); sh(wt, "config", "--unset", k);
+}
+sh(wt, "config", "remote.origin.push", "refs/heads/lane/a:refs/heads/main");
+t("bare push refused when remote.origin.push maps elsewhere", () => assert.equal(push("git push"), null));
+sh(wt, "config", "--unset", "remote.origin.push");
+sh(wt, "config", "branch.lane/a.pushRemote", "other");
+t("bare push refused with pushRemote", () => assert.equal(push("git push"), null));
+sh(wt, "config", "--unset", "branch.lane/a.pushRemote");
 sh(wt, "checkout", "-q", "-b", "develop");
+t("bare push of protected branch refused", () => assert.equal(lane.autoDecision("git push", wt, lane.laneContext(wt, env), ["Ask before git push"]), null));
 t("protected lane branch never auto-pushes", () => assert.equal(lane.autoDecision("git push origin develop", wt, lane.laneContext(wt, env), ["Ask before git push"]), null));
 sh(wt, "checkout", "-q", "lane/a");
 // network
@@ -67,6 +77,10 @@ t("session warn at 80%", () => { spend.record("h", "c2", true, 10); const s = sp
 t("session cap pauses everyone", () => { spend.record("h", "c2", true, 19); assert.equal(spend.check("h", "c1", true).scope, "session"); assert.equal(spend.check("h", "parent", false).kind, "cap"); });
 t("session extend +25", () => { assert.equal(spend.extend("h", "parent", "session"), 75); assert.equal(spend.check("h", "c1", true).kind, "ok"); });
 t("parent has no child cap", () => { spend.record("p", "parent", false, 30); assert.equal(spend.check("p", "parent", false).kind, "ok"); });
+t("recorded() lets a resumed session continue", () => { spend.record("r", "p1", false, 12.5, "x"); assert.equal(spend.recorded("r", "p1"), 12.5); assert.equal(spend.recorded("r", "other"), 0); });
+t("role stored and kept on later records", () => { spend.record("ro", "c", true, 1, "scout"); spend.record("ro", "c", true, 2); assert.equal(JSON.parse(fs.readFileSync(path.join(sd, "ro", "c.json"), "utf8")).role, "scout"); });
+t("declined session cap stops everyone without asking again", () => { spend.record("st", "a", false, 30); spend.record("st", "b", false, 30); assert.equal(spend.check("st", "a", false).stopped, false); spend.stopSession("st"); assert.equal(spend.check("st", "b", false).stopped, true); assert.equal(spend.extend("st", "a", "session"), 75); assert.notEqual(spend.check("st", "b", false).kind, "cap"); });
+t("identity role", () => { assert.equal(lane.identity({ HERDR_SUBAGENT: "1", HERDR_SUBAGENT_ROLE: "scout" }).role, "scout"); assert.equal(lane.identity({ HERDR_SUBAGENT: "1" }).role, "unknown"); assert.equal(lane.identity({}).role, "parent"); });
 t("groups are isolated", () => assert.equal(spend.check("zzz", "x", true).kind, "ok"));
 t("config override", () => { const f = path.join(tmp, "cfg.json"); fs.writeFileSync(f, JSON.stringify({ child: 3, session: -1 })); process.env.PI_SPEND_CONFIG = f; assert.deepEqual([spend.loadCfg().child, spend.loadCfg().session], [3, 50]); });
 t("protected state pattern", () => { for (const s of ["/x/herdr-subagent/spend/g/c.json", "spend-caps.json", "approval-ledger.jsonl", "network-allowlist.json"]) assert.ok(spend.PROTECTED_STATE.test(s)); assert.ok(!spend.PROTECTED_STATE.test("src/main.ts")); });

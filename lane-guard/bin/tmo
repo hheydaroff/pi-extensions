@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# tmo SECONDS command [args...]  - run a command with a hard timeout (macOS has no `timeout`). Exit 124 on timeout.
+# The command runs in its own process group so TERM then KILL reach its children too.
+set -u
+[ $# -ge 2 ] && [[ "$1" =~ ^[0-9]+$ ]] || { echo "usage: tmo SECONDS command [args...]" >&2; exit 2; }
+secs=$1; shift
+exec perl -e '$s=shift; $pid=fork(); die "fork: $!" unless defined $pid;
+  if(!$pid){ setpgrp(0,0); exec @ARGV or exit 127 }
+  $SIG{ALRM}=sub{ kill "TERM",-$pid; select(undef,undef,undef,1.5); kill "KILL",-$pid; waitpid($pid,0); exit 124 };
+  alarm $s; waitpid($pid,0); alarm 0; exit($? & 127 ? 128+($? & 127) : $? >> 8)' "$secs" "$@"

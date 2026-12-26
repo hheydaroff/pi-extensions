@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { NAME_RE, parse, readLatestReply, resolveName, sanitizeText, trustArgs, watchVerdict, CHILD_ENV_VARS, CliError } from "./herdr-subagent.mjs";
+import { NAME_RE, parse, readLatestReply, resolveName, sanitizeText, trustArgs, watchVerdict, CHILD_ENV_VARS, CliError, PREAMBLE, ROLE_RE, childEnvVars } from "./herdr-subagent.mjs";
 
 const CLI = fileURLToPath(new URL("./herdr-subagent.mjs", import.meta.url));
 const LIVE = process.env.HERDR_ENV === "1" && !process.env.HERDR_SUBAGENT;
@@ -146,6 +146,21 @@ describe("unit: trustArgs (never let the prompt's Enter answer a trust dialog)",
 	});
 	test("children always get the update-check skip and the nesting marker", () => {
 		assert.ok(CHILD_ENV_VARS.includes("PI_SKIP_VERSION_CHECK=1")); assert.ok(CHILD_ENV_VARS.includes("HERDR_SUBAGENT=1"));
+	});
+});
+
+describe("unit: roles and preamble", () => {
+	test("role names are restricted", () => {
+		for (const ok of ["scout", "build", "review", "ui-qa"]) assert.ok(ROLE_RE.test(ok), ok);
+		for (const bad of ["", "Scout", "a b", "x;rm", "-x", "a".repeat(30), "../x"]) assert.ok(!ROLE_RE.test(bad), bad);
+	});
+	test("child env carries the group from the parent session", () => {
+		assert.ok(childEnvVars({ PI_SESSION_ID: "abc" }).includes("HERDR_SUBAGENT_GROUP=abc"));
+		assert.ok(!childEnvVars({}).some((v) => v.startsWith("HERDR_SUBAGENT_GROUP")));
+	});
+	test("preamble names the lessons and ends where the task starts", () => {
+		for (const w of ["tmo", "resource-lock", "do NOT retry", "HANDOFF", "final report"]) assert.ok(PREAMBLE.includes(w), w);
+		assert.ok(PREAMBLE.endsWith("[Task]\n"));
 	});
 });
 
